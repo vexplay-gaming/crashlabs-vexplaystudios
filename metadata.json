@@ -1,0 +1,6 @@
+{
+  "name": "CrashLab",
+  "description": "3D vehicle physics and soft-body crash deformation sandbox with realistic impacts, debris, and procedural audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

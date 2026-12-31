@@ -1,0 +1,642 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Car,
+  ChevronDown,
+  ChevronUp,
+  Gamepad2,
+  Grid,
+  Megaphone,
+  Moon,
+  RotateCcw,
+  Sun,
+  Sunrise,
+  Timer,
+  TriangleAlert,
+  Volume2,
+  VolumeX,
+  Wrench,
+  X,
+  Zap,
+} from 'lucide-react';
+import { CrashLabEngine } from './game/physics';
+import {
+  HudSnapshot,
+  MapId,
+  SurfaceType,
+  TimeOfDay,
+  TrafficMode,
+  VEHICLE_ORDER,
+  VEHICLE_SPECS,
+  VehicleType,
+} from './game/types';
+
+const INITIAL_HUD: HudSnapshot = {
+  speedKmh: 0,
+  rpmRatio: 0.13,
+  gear: 'N',
+  impacts: 0,
+  peakG: 0,
+  bestG: 0,
+  damage: {
+    front: 0,
+    rear: 0,
+    left: 0,
+    right: 0,
+    roof: 0,
+    engine: 0,
+    glass: 0,
+    wheels: [0, 0, 0, 0],
+  },
+  wheelsDetached: [false, false, false, false],
+  partsDetached: 0,
+  integrityPct: 100,
+  onFire: false,
+  engineStalled: false,
+  flipped: false,
+  hazardsOn: false,
+  lastImpactG: 0,
+  lastImpactSpeedKmh: 0,
+  lastImpactZone: 'FRONT',
+  lastImpactAt: 0,
+  timeScale: 1,
+  showBeams: false,
+  surface: 'tarmac',
+  longG: 0,
+  latG: 0,
+  driftAngleDeg: 0,
+  wheelLoads: [1, 1, 1, 1],
+  wheelSlips: [0, 0, 0, 0],
+  drivetrain: 'RWD',
+  tcEnabled: true,
+  absEnabled: true,
+  manualGearbox: false,
+  pitchDeg: 0,
+  rollDeg: 0,
+  chassisFlexPct: 0,
+  trafficMode: 'parked',
+  cameraMode: 'chase',
+  mapId: 'desert',
+  timeOfDay: 'day',
+  vehicleType: 'coupe',
+  gamepadConnected: false,
+  gamepadName: '',
+};
+
+const SURFACE_LABEL: Record<SurfaceType, string> = {
+  tarmac: 'Dry Asphalt',
+  wet: 'Wet Skidpad',
+  gravel: 'Loose Gravel',
+  ice: 'Packed Ice',
+  sand: 'Desert Sand',
+  steel: 'Steel Ramp',
+};
+
+const PAINTS = [
+  { name: 'Guards Red', hex: 0xc9312b, css: '#c9312b' },
+  { name: 'Signal Amber', hex: 0xd98a1c, css: '#d98a1c' },
+  { name: 'Rally Blue', hex: 0x1a5fd1, css: '#1a5fd1' },
+  { name: 'Alpine Silver', hex: 0xb8c0c8, css: '#b8c0c8' },
+  { name: 'Forest Green', hex: 0x2f6a45, css: '#2f6a45' },
+  { name: 'Obsidian', hex: 0x1d2128, css: '#1d2128' },
+];
+
+function loadColor(load: number, dmg: number, detached: boolean): string {
+  if (detached) return '#ef4444';
+  if (dmg > 0.6) return '#ef4444';
+  if (load > 1.32) return '#f59e0b';
+  if (load < 0.68) return '#64748b';
+  return '#e2e8f0';
+}
+
+function dmgColor(d: number): string {
+  if (d > 0.65) return '#ef4444';
+  if (d > 0.3) return '#f59e0b';
+  return '#22c55e';
+}
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<CrashLabEngine | null>(null);
+
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [muted, setMuted] = useState(false);
+  const [dockOpen, setDockOpen] = useState(true);
+  const [garageOpen, setGarageOpen] = useState(false);
+
+  useEffect(() => {
+    const el = mountRef.current;
+    if (!el) return;
+    const engine = new CrashLabEngine(el, (snap) => setHud(snap));
+    engineRef.current = engine;
+
+    const handleKeys = (e: KeyboardEvent) => {
+      if (e.code === 'KeyH') setDockOpen((prev) => !prev);
+      else if (e.code === 'KeyG') setGarageOpen((prev) => !prev);
+      else if (e.code === 'Escape') setGarageOpen(false);
+    };
+    window.addEventListener('keydown', handleKeys);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeys);
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const showImpactFlash =
+    hud.lastImpactAt > 0 && performance.now() - hud.lastImpactAt < 2800 && hud.lastImpactG > 6;
+
+  const gX = Math.max(-18, Math.min(18, -hud.latG * 13));
+  const gY = Math.max(-18, Math.min(18, -hud.longG * 13));
+  const activeSpec = VEHICLE_SPECS[hud.vehicleType];
+
+  const todIcon =
+    hud.timeOfDay === 'day' ? (
+      <Sun className="w-3.5 h-3.5" />
+    ) : hud.timeOfDay === 'sunset' ? (
+      <Sunrise className="w-3.5 h-3.5" />
+    ) : (
+      <Moon className="w-3.5 h-3.5" />
+    );
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#11151b]">
+      {/* Full-viewport 3D WebGL canvas */}
+      <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Top-Left Brand Wordmark & Quiet Controls Hint */}
+      <div className="pointer-events-none absolute top-4 left-5 z-10 flex flex-col gap-1">
+        <div className="font-display text-2xl font-bold tracking-wide text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.6)]">
+          CrashLab
+        </div>
+        <div className="text-[12px] text-slate-200/90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
+          {hud.gamepadConnected ? (
+            <>
+              RT/LT Drive <span aria-hidden="true">·</span> A Drift <span aria-hidden="true">·</span> D-Pad Cars/Beams{' '}
+              <span aria-hidden="true">·</span> X Repair <span aria-hidden="true">·</span> Y Cam <span aria-hidden="true">·</span> B Crash
+            </>
+          ) : (
+            <>
+              WASD Drive <span aria-hidden="true">·</span> Space Drift <span aria-hidden="true">·</span> G Garage{' '}
+              <span aria-hidden="true">·</span> B Beams <span aria-hidden="true">·</span> F Time{' '}
+              <span aria-hidden="true">·</span> C Cam <span aria-hidden="true">·</span> L Horn{' '}
+              <span aria-hidden="true">·</span> R Repair
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Top-Right Compact Telemetry Stack */}
+      <div className="absolute top-4 right-5 z-10 flex flex-col items-end gap-2">
+        <div className="pointer-events-none flex items-stretch gap-2.5">
+          {/* Damage Skeleton + G-Force Circle */}
+          <div className="hud-surface-subtle rounded-lg px-3 py-2 flex items-center gap-3">
+            <svg width="46" height="62" viewBox="0 0 46 62" aria-label="Chassis damage and tire load">
+              <rect
+                x="12"
+                y="10"
+                width="22"
+                height="42"
+                rx="4"
+                fill="rgba(255,255,255,0.05)"
+                stroke="rgba(255,255,255,0.22)"
+                strokeWidth="1"
+              />
+              {/* Engine core tint */}
+              <rect
+                x="17"
+                y="13"
+                width="12"
+                height="10"
+                rx="2"
+                fill={dmgColor(hud.damage.engine)}
+                fillOpacity={hud.damage.engine > 0.15 ? 0.65 : 0.18}
+              />
+              <line x1="15" y1="10" x2="31" y2="10" stroke={dmgColor(hud.damage.front)} strokeWidth="2.5" strokeLinecap="round" />
+              <line x1="15" y1="52" x2="31" y2="52" stroke={dmgColor(hud.damage.rear)} strokeWidth="2.5" strokeLinecap="round" />
+              <line x1="12" y1="16" x2="12" y2="46" stroke={dmgColor(hud.damage.left)} strokeWidth="2.5" strokeLinecap="round" />
+              <line x1="34" y1="16" x2="34" y2="46" stroke={dmgColor(hud.damage.right)} strokeWidth="2.5" strokeLinecap="round" />
+              {[
+                { x: 4, y: 12, i: 0 },
+                { x: 37, y: 12, i: 1 },
+                { x: 4, y: 39, i: 2 },
+                { x: 37, y: 39, i: 3 },
+              ].map((w) => {
+                const detached = hud.wheelsDetached[w.i];
+                return (
+                  <rect
+                    key={w.i}
+                    x={w.x}
+                    y={w.y}
+                    width="5"
+                    height="12"
+                    rx="1.5"
+                    fill={detached ? 'none' : loadColor(hud.wheelLoads[w.i], hud.damage.wheels[w.i], false)}
+                    stroke={detached ? '#ef4444' : 'none'}
+                    strokeDasharray={detached ? '2 1.5' : undefined}
+                    strokeWidth={detached ? 1.2 : 0}
+                    fillOpacity={detached ? 0 : Math.min(1, 0.35 + hud.wheelLoads[w.i] * 0.4)}
+                  />
+                );
+              })}
+            </svg>
+
+            <div className="flex flex-col items-center gap-0.5">
+              <svg width="44" height="44" viewBox="-23 -23 46 46" aria-label="G-force meter">
+                <circle cx="0" cy="0" r="19" fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="1" />
+                <circle cx="0" cy="0" r="9.5" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                <line x1="-19" y1="0" x2="19" y2="0" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                <line x1="0" y1="-19" x2="0" y2="19" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                <circle cx={gX} cy={gY} r="3.6" fill="#f59e0b" />
+              </svg>
+              <span className="text-[10px] font-mono-num text-slate-300">
+                Flex {hud.chassisFlexPct.toFixed(0)}%
+              </span>
+            </div>
+          </div>
+
+          {/* Speed / Gear / RPM / Surface */}
+          <div className="hud-surface rounded-lg px-4 py-2 min-w-[156px] flex flex-col justify-between">
+            <div className="flex items-baseline justify-between gap-4">
+              <div className="flex items-baseline gap-1">
+                <span className="font-mono-num text-3xl font-semibold leading-none text-white">
+                  {hud.speedKmh}
+                </span>
+                <span className="text-[11px] text-slate-400">km/h</span>
+              </div>
+              <span className="font-display text-2xl font-bold leading-none text-amber-400">
+                {hud.gear}
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full transition-[width] duration-75"
+                style={{
+                  width: `${Math.round(hud.rpmRatio * 100)}%`,
+                  backgroundColor: hud.engineStalled
+                    ? '#ef4444'
+                    : hud.rpmRatio > 0.86
+                      ? '#ef4444'
+                      : '#f59e0b',
+                }}
+              />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-300 font-mono-num">
+              <span>{hud.engineStalled ? 'ENGINE STALLED' : hud.onFire ? 'ENGINE FIRE' : SURFACE_LABEL[hud.surface]}</span>
+              <span className={Math.abs(hud.driftAngleDeg) > 12 ? 'text-amber-400' : 'text-slate-400'}>
+                {Math.abs(Math.round(hud.driftAngleDeg))}°
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Compact Quick Sandbox Tools Strip */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => engineRef.current?.cycleTimeScale()}
+            className={`hud-surface-subtle px-2.5 py-1 rounded-md text-[11px] font-mono-num font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              hud.timeScale < 1 ? 'text-amber-300 border border-amber-400/40' : 'text-slate-200 hover:text-white'
+            }`}
+            title="Cycle slow-motion speed (F)"
+          >
+            <Timer className="w-3.5 h-3.5" />
+            <span>{hud.timeScale}x</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => engineRef.current?.setShowBeams(!hud.showBeams)}
+            className={`hud-surface-subtle px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              hud.showBeams ? 'text-emerald-300 border border-emerald-400/40' : 'text-slate-200 hover:text-white'
+            }`}
+            title="Toggle node-beam skeleton overlay (B)"
+          >
+            <Grid className="w-3.5 h-3.5" />
+            <span>Beams</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => engineRef.current?.setHazards(!hud.hazardsOn)}
+            className={`hud-surface-subtle px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              hud.hazardsOn ? 'text-amber-300 border border-amber-400/40' : 'text-slate-200 hover:text-white'
+            }`}
+            title="Toggle hazard blinkers (J)"
+          >
+            <TriangleAlert className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onPointerDown={() => engineRef.current?.setHorn(true)}
+            onPointerUp={() => engineRef.current?.setHorn(false)}
+            onPointerLeave={() => engineRef.current?.setHorn(false)}
+            className="hud-surface-subtle px-2 py-1 rounded-md text-[11px] font-medium text-slate-200 hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            title="Hold horn (L)"
+          >
+            <Megaphone className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Transient Impact Callout */}
+      {showImpactFlash && (
+        <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-10 hud-surface rounded-lg px-5 py-2 flex items-center gap-3.5">
+          <span className="font-mono-num text-lg font-semibold text-amber-400">
+            {hud.lastImpactG.toFixed(1)} G
+          </span>
+          <span className="text-slate-500" aria-hidden="true">·</span>
+          <span className="text-xs text-slate-100 font-semibold">{hud.lastImpactZone}</span>
+          <span className="text-slate-500" aria-hidden="true">·</span>
+          <span className="text-xs text-slate-200 font-mono-num">
+            {hud.lastImpactSpeedKmh} km/h
+          </span>
+          <span className="text-slate-500" aria-hidden="true">·</span>
+          <span className="text-xs text-slate-300 font-mono-num">
+            {hud.integrityPct}% intact
+          </span>
+        </div>
+      )}
+
+      {/* Slide-out 10-Vehicle Garage Drawer */}
+      {garageOpen && (
+        <div className="absolute top-16 left-5 z-30 hud-surface rounded-xl w-[300px] max-h-[70vh] flex flex-col overflow-hidden">
+          <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Car className="w-4 h-4 text-amber-400" />
+              <span>Vehicle Garage (10)</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGarageOpen(false)}
+              className="text-slate-400 hover:text-white cursor-pointer"
+              aria-label="Close garage"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-2 overflow-y-auto flex flex-col gap-1">
+            {VEHICLE_ORDER.map((vt: VehicleType) => {
+              const s = VEHICLE_SPECS[vt];
+              const active = hud.vehicleType === vt;
+              return (
+                <button
+                  key={vt}
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.setVehicleType(vt);
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg text-left transition-colors cursor-pointer flex items-center justify-between ${
+                    active ? 'bg-amber-500 text-slate-950' : 'hover:bg-white/10 text-slate-100'
+                  }`}
+                >
+                  <div className="flex flex-col">
+                    <span className="text-xs font-semibold leading-tight">{s.label}</span>
+                    <span className={`text-[10px] font-mono-num ${active ? 'text-slate-900' : 'text-slate-400'}`}>
+                      {s.category} · {s.drivetrain} · {Math.round(s.mass / 100) / 10}t
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-[10px] font-mono-num ${active ? 'text-slate-900' : 'text-slate-300'}`}>
+                      {Math.round(s.maxSpeed * 3.6)} km/h
+                    </span>
+                    <span
+                      className="w-3 h-3 rounded-full border border-white/30 shrink-0"
+                      style={{ backgroundColor: `#${s.paintColor.toString(16).padStart(6, '0')}` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="px-3.5 py-2.5 border-t border-white/10 flex items-center justify-between">
+            <span className="text-[11px] text-slate-300">Paint</span>
+            <div className="flex items-center gap-1.5">
+              {PAINTS.map((p) => (
+                <button
+                  key={p.hex}
+                  type="button"
+                  aria-label={p.name}
+                  title={p.name}
+                  onClick={() => engineRef.current?.setPaintColor(p.hex)}
+                  className="w-4.5 h-4.5 rounded-full cursor-pointer border border-white/25 hover:scale-110 transition-transform"
+                  style={{ backgroundColor: p.css }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Bottom Control Dock */}
+      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[97vw]">
+        <button
+          type="button"
+          onClick={() => setDockOpen((v) => !v)}
+          className="hud-surface-subtle rounded-md px-3 py-1 text-[11px] font-medium text-slate-200 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+        >
+          {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          <span>{dockOpen ? 'Hide Controls' : 'Show Controls'}</span>
+        </button>
+
+        {dockOpen && (
+          <div className="hud-surface rounded-xl px-3 py-2 flex flex-wrap items-center justify-center gap-2.5">
+            {/* Active Vehicle Button -> Opens 10-Car Garage */}
+            <button
+              type="button"
+              onClick={() => setGarageOpen((o) => !o)}
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                garageOpen ? 'bg-amber-500 text-slate-950' : 'bg-white text-slate-950 hover:bg-slate-200'
+              }`}
+              title="Open 10-vehicle garage (G)"
+            >
+              <Car className="w-3.5 h-3.5" />
+              <span>{activeSpec.label}</span>
+            </button>
+
+            <div className="h-5 w-px bg-white/15 hidden sm:block" />
+
+            {/* Map Switcher */}
+            <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-lg">
+              {([
+                { id: 'desert', label: 'Desert' },
+                { id: 'grid', label: 'Grid Lab' },
+              ] as Array<{ id: MapId; label: string }>).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => engineRef.current?.setMapId(m.id)}
+                  className={`px-2 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    hud.mapId === m.id ? 'bg-white/20 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {/* AI / Scenario Mode */}
+            <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-lg">
+              {([
+                { id: 'parked', label: 'T-Bone' },
+                { id: 'pileup', label: 'Pileup' },
+                { id: 'headon', label: 'Head-On' },
+                { id: 'traffic', label: 'Circuit' },
+                { id: 'pursuit', label: 'Pursuit' },
+              ] as Array<{ id: TrafficMode; label: string }>).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => engineRef.current?.setTrafficMode(m.id)}
+                  className={`px-2 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    hud.trafficMode === m.id ? 'bg-white/20 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="h-5 w-px bg-white/15 hidden sm:block" />
+
+            {/* Camera, Lighting, Assists */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.cycleCamera()}
+                className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 capitalize"
+                title="Cycle 6 cameras (C)"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>{hud.cameraMode}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const order: TimeOfDay[] = ['day', 'sunset', 'night'];
+                  engineRef.current?.setTimeOfDay(order[(order.indexOf(hud.timeOfDay) + 1) % order.length]);
+                }}
+                className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 capitalize"
+                title="Cycle lighting"
+              >
+                {todIcon}
+                <span>{hud.timeOfDay}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setTcEnabled(!hud.tcEnabled)}
+                className={`px-2 py-1.5 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
+                  hud.tcEnabled ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40' : 'bg-white/10 text-slate-300'
+                }`}
+                title="Toggle traction control (T)"
+              >
+                TC
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setAbsEnabled(!hud.absEnabled)}
+                className={`px-2 py-1.5 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
+                  hud.absEnabled ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40' : 'bg-white/10 text-slate-300'
+                }`}
+                title="Toggle ABS"
+              >
+                ABS
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setManualGearbox(!hud.manualGearbox)}
+                className={`px-2 py-1.5 text-[11px] font-mono-num font-semibold rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
+                  hud.manualGearbox ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40' : 'bg-white/10 text-slate-300'
+                }`}
+                title="Toggle Manual/Auto gearbox (Q/E shift)"
+              >
+                {hud.manualGearbox ? 'M' : 'A'}
+              </button>
+            </div>
+
+            <div className="h-5 w-px bg-white/15 hidden sm:block" />
+
+            {/* Actions */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.triggerCrashTest()}
+                className="px-2.5 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>Crash</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.repairPlayer()}
+                className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="Repair vehicle (R)"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                <span>Fix</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.resetWorld()}
+                className="p-1.5 rounded-md bg-white/10 text-slate-200 hover:bg-white/20 cursor-pointer shrink-0"
+                aria-label="Reset map"
+                title="Reset map"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !muted;
+                  setMuted(next);
+                  engineRef.current?.setMuted(next);
+                }}
+                className="p-1.5 rounded-md bg-white/10 text-slate-200 hover:bg-white/20 cursor-pointer shrink-0"
+                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+              >
+                {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom-Left Quiet Integrity & Hardware Status */}
+      <div className="pointer-events-none absolute bottom-5 left-5 z-10 hidden xl:flex items-center gap-3 text-[11px] font-mono-num text-slate-300 drop-shadow-[0_1px_3px_rgba(0,0,0,0.7)]">
+        <span className={hud.integrityPct < 55 ? 'text-red-400' : 'text-slate-200'}>
+          {hud.integrityPct}% intact
+        </span>
+        {hud.partsDetached > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="text-amber-300">{hud.partsDetached} detached</span>
+          </>
+        )}
+        <span aria-hidden="true">·</span>
+        <span>Peak {hud.peakG.toFixed(1)} G</span>
+        <span aria-hidden="true">·</span>
+        <span>Best {hud.bestG.toFixed(1)} G</span>
+        {hud.gamepadConnected && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1.5 text-amber-300">
+              <Gamepad2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Controller</span>
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
