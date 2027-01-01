@@ -1032,6 +1032,34 @@ export class CrashLabEngine {
 
   public copilotAssist = true;
 
+  private lastRumbleMs = 0;
+
+  private vibrateGamepad(strong: number, weak: number, durationMs: number) {
+    const now = performance.now();
+    if (now - this.lastRumbleMs < Math.max(140, durationMs)) return;
+    this.lastRumbleMs = now;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const gp of pads) {
+      if (!gp || !gp.connected) continue;
+      const actuator = (gp as Gamepad & {
+        vibrationActuator?: {
+          playEffect?: (type: string, params: Record<string, number>) => Promise<string>;
+        };
+      }).vibrationActuator;
+      if (actuator?.playEffect) {
+        actuator
+          .playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: durationMs,
+            weakMagnitude: Math.max(0, Math.min(1, weak)),
+            strongMagnitude: Math.max(0, Math.min(1, strong)),
+          })
+          .catch(() => {});
+        break;
+      }
+    }
+  }
+
   public toggleCopilotAssist() {
     this.copilotAssist = !this.copilotAssist;
     this.pushHud();
@@ -2114,6 +2142,9 @@ export class CrashLabEngine {
         assist.brake > 0.45 && manualThrottle < 0.2
           ? Math.max(manualBrake, assist.brake * 0.65)
           : manualBrake;
+      if (assist.brake > 0.72 && v.speed > 5) {
+        this.vibrateGamepad(0.55, 0.85, 130);
+      }
       return {
         throttle: manualThrottle,
         brake: collabBrake,
