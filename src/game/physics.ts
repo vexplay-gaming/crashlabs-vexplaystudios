@@ -4,12 +4,20 @@ import { CarVisual, createCarVisual } from './carMesh';
 import { FsdController, FsdDynamicProp, FsdVehicleSnapshot } from './fsd';
 import { Fsd4Controller } from './fsd4';
 import type { Fsd4ExtendedContext, FsdDriver } from './fsd4/types';
+import { Fsd5Controller } from './fsd5';
+import {
+  buildNavRoutePoints,
+  computeNavSnapshot,
+  getNavDestinationById,
+  type RouteWaypoint,
+} from './navigation';
 import { createSkySystem, SkySystem } from './sky';
 import { createProceduralTextures, ProceduralTextures } from './textures';
 import {
   CameraMode,
   ControlInput,
   DamageZones,
+  FsdProfile,
   FsdVersion,
   HudSnapshot,
   MapId,
@@ -214,8 +222,20 @@ export class CrashLabEngine {
   private audio: CrashAudioEngine;
   private fsdV3!: FsdController;
   private fsdV4!: Fsd4Controller;
+  private fsdV5!: Fsd5Controller;
   private fsd!: FsdDriver;
   private fsdVersion: FsdVersion = 'v3';
+  private navDestId: string | null = null;
+  private navGroup = new THREE.Group();
+  private navLine!: THREE.Line;
+  private navLinePositions = new Float32Array(28 * 3);
+  private navLineMat!: THREE.LineBasicMaterial;
+  private navBeaconRing!: THREE.Mesh;
+  private navBeaconMat!: THREE.MeshBasicMaterial;
+  private navBeaconBeam!: THREE.Mesh;
+  private navBeaconBeamMat!: THREE.MeshBasicMaterial;
+  private _navRouteBuf: RouteWaypoint[] = [];
+  private _lastNavUpdateMs = 0;
   private _wasManualOverride = false;
   private _lastFsdControl: ControlInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
   private _fsd4ExtCtx: Fsd4ExtendedContext = {
@@ -329,6 +349,7 @@ export class CrashLabEngine {
   private accumulator = 0;
   private hudTimer = 0;
   private disposed = false;
+  private paused = false;
   private contextLost = false;
   private resizeObserver: ResizeObserver;
 
@@ -427,9 +448,50 @@ export class CrashLabEngine {
     this.audio = new CrashAudioEngine();
     this.fsdV3 = new FsdController();
     this.fsdV4 = new Fsd4Controller();
+    this.fsdV5 = new Fsd5Controller();
     this.fsd = this.fsdV3;
     this.scene.add(this.fsdV3.pathGroup);
     this.scene.add(this.fsdV4.pathGroup);
+    this.scene.add(this.fsdV5.pathGroup);
+
+    // 3D GPS Navigation Route Line + Destination Beacon
+    const navGeo = new THREE.BufferGeometry();
+    navGeo.setAttribute('position', new THREE.BufferAttribute(this.navLinePositions, 3));
+    navGeo.setDrawRange(0, 0);
+    this.navLineMat = new THREE.LineBasicMaterial({
+      color: 0xa78bfa,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.navLine = new THREE.Line(navGeo, this.navLineMat);
+    this.navLine.frustumCulled = false;
+    this.navGroup.add(this.navLine);
+
+    const ringGeo = new THREE.RingGeometry(2.6, 3.6, 32);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.navBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xa78bfa,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.navBeaconRing = new THREE.Mesh(ringGeo, this.navBeaconMat);
+    this.navGroup.add(this.navBeaconRing);
+
+    const beamGeo = new THREE.CylinderGeometry(0.18, 0.75, 22, 12, 1, true);
+    this.navBeaconBeamMat = new THREE.MeshBasicMaterial({
+      color: 0x8b5cf6,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.navBeaconBeam = new THREE.Mesh(beamGeo, this.navBeaconBeamMat);
+    this.navGroup.add(this.navBeaconBeam);
+    this.navGroup.visible = false;
+    this.scene.add(this.navGroup);
 
     this.spawnVehicles();
     this.spawnProps();
@@ -902,6 +964,10 @@ export class CrashLabEngine {
     this.scene.add(this.world.group);
     this.vfx.clearDynamic();
     this.fsd.resetRuntimeState();
+    this.navDestId = null;
+    this.navGroup.visible = false;
+    this.fsdV4.setNavDestination(null);
+    this.fsdV5.setNavDestination(null);
     this.spawnProps();
     this.spawnVehicles();
     this.applyTimeOfDay(this.timeOfDay);
@@ -986,8 +1052,13 @@ export class CrashLabEngine {
     this.fsd.requestLaneChange(null, this.mapId, this.playerVehicle.x);
 
     this.fsdVersion = version;
-    this.fsd = version === 'v4' ? this.fsdV4 : this.fsdV3;
+    this.fsd = version === 'v5' ? this.fsdV5 : version === 'v4' ? this.fsdV4 : this.fsdV3;
     this.fsd.resetRuntimeState();
+    if (version === 'v4') {
+      this.fsdV4.setNavDestination(this.navDestId);
+    } else if (version === 'v5') {
+      this.fsdV5.setNavDestination(this.navDestId);
+    }
     this.fsd.pathGroup.visible = wasEnabled;
     if (wasEnabled) {
       this.fsd.setEnabled(true);
@@ -999,10 +1070,18 @@ export class CrashLabEngine {
     this.pushHud();
   }
 
+  public setFsdProfile(profile: FsdProfile) {
+    this.fsdV4.setProfile(profile);
+    this.fsdV5.setProfile(profile);
+    this.pushHud();
+  }
+
   public setFsdEnabled(enabled: boolean) {
     if (enabled) {
       this.crashTestActive = false;
       this.audio.unlock();
+      if (this.fsdV4.isLearningMode()) this.fsdV4.setLearningMode(false);
+      if (this.fsdV5.isLearningMode()) this.fsdV5.setLearningMode(false);
     }
     this.fsd.setEnabled(enabled);
     if (enabled && this.turnSignal !== 'off') {
@@ -1013,9 +1092,80 @@ export class CrashLabEngine {
     this.pushHud();
   }
 
+  public setFsdLearningMode(active: boolean, testFsdAfter = false) {
+    const useV5 = this.fsdVersion === 'v5';
+    const learner = useV5 ? this.fsdV5 : this.fsdV4;
+    if (active) {
+      this.crashTestActive = false;
+      this.audio.unlock();
+      this.fsd.setEnabled(false);
+      this.fsd.pathGroup.visible = false;
+      this.fsd.requestLaneChange(null, this.mapId, this.playerVehicle.x);
+      this.fsdV4.setLearningMode(false);
+      this.fsdV5.setLearningMode(false);
+      this.fsdVersion = useV5 ? 'v5' : 'v4';
+      this.fsd = learner;
+      learner.setLearningMode(true);
+    } else {
+      this.fsdV4.setLearningMode(false);
+      this.fsdV5.setLearningMode(false);
+      if (testFsdAfter) {
+        this.fsdVersion = useV5 ? 'v5' : 'v4';
+        this.fsd = learner;
+        learner.setEnabled(true);
+        if (this.turnSignal !== 'off') {
+          learner.requestLaneChange(this.turnSignal, this.mapId, this.playerVehicle.x);
+        }
+      }
+    }
+    this.pushHud();
+  }
+
   public resetFsdMemory() {
     this.fsd.resetMemory();
     this.pushHud();
+  }
+
+  public setNavDestination(destId: string | null) {
+    this.navDestId = destId;
+    this._lastNavUpdateMs = 0;
+    this.fsdV4.setNavDestination(destId);
+    this.fsdV5.setNavDestination(destId);
+    this.navGroup.visible = Boolean(destId && getNavDestinationById(this.mapId, destId));
+    this.updateNavVisual(performance.now());
+    this.pushHud();
+  }
+
+  private updateNavVisual(now: number) {
+    const dest = getNavDestinationById(this.mapId, this.navDestId);
+    if (!dest) {
+      this.navGroup.visible = false;
+      return;
+    }
+    this.navGroup.visible = true;
+    const pulse = 1 + Math.sin(now * 0.005) * 0.14;
+    this.navBeaconRing.scale.set(pulse, pulse, pulse);
+    const destH = querySurfaceInfo(dest.x, dest.z, this.mapId).height;
+    this.navBeaconRing.position.set(dest.x, destH + 0.16, dest.z);
+    this.navBeaconBeam.position.set(dest.x, destH + 11.0, dest.z);
+
+    if (now - this._lastNavUpdateMs < 50) return;
+    this._lastNavUpdateMs = now;
+
+    const p = this.playerVehicle;
+    const pts = buildNavRoutePoints(this.mapId, p.x, p.z, dest, this._navRouteBuf);
+    const attr = this.navLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const maxPts = 28;
+    const count = Math.min(maxPts, pts.length);
+    for (let i = 0; i < count; i++) {
+      const pt = pts[i];
+      const y = querySurfaceInfo(pt.x, pt.z, this.mapId).height + 0.24;
+      this.navLinePositions[i * 3] = pt.x;
+      this.navLinePositions[i * 3 + 1] = y;
+      this.navLinePositions[i * 3 + 2] = pt.z;
+    }
+    this.navLine.geometry.setDrawRange(0, count);
+    attr.needsUpdate = true;
   }
 
   public setHorn(active: boolean) {
@@ -1664,8 +1814,22 @@ export class CrashLabEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  public setPaused(paused: boolean) {
+    this.paused = paused;
+    if (paused) {
+      this.audio.updateContinuous(0, 0, 0, 0, false, 0, 0, this.playerVehicle.spec.sound, false);
+    } else {
+      this.lastTime = performance.now();
+    }
+  }
+
   private tick = () => {
     if (this.disposed) return;
+    if (this.paused) {
+      this.lastTime = performance.now();
+      this.frameId = requestAnimationFrame(this.tick);
+      return;
+    }
     const now = performance.now();
     const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
@@ -1685,8 +1849,17 @@ export class CrashLabEngine {
       this.pushHud();
     }
 
-    // Hazards / left-right turn indicators flash at ~1.5 Hz
-    if (this.hazardsOn || this.turnSignal !== 'off') {
+    // Hazards / manual or FSD 4.0/5.0 auto turn indicators flash at ~1.5 Hz
+    const activeSignal =
+      this.turnSignal !== 'off'
+        ? this.turnSignal
+        : this.fsdVersion === 'v5' && this.fsdV5.isEnabled()
+          ? this.fsdV5.getAutoSignal()
+          : this.fsdVersion === 'v4' && this.fsdV4.isEnabled()
+            ? this.fsdV4.getAutoSignal()
+            : 'off';
+
+    if (this.hazardsOn || activeSignal !== 'off') {
       this.hazardTimer += rawDt;
       const blinkOn = Math.floor(this.hazardTimer * 3) % 2 === 0;
       if (blinkOn !== this.signalBlinkOn) {
@@ -1695,8 +1868,8 @@ export class CrashLabEngine {
           this.playerVehicle.visual.setTurnSignals(blinkOn, blinkOn);
         } else {
           this.playerVehicle.visual.setTurnSignals(
-            blinkOn && this.turnSignal === 'left',
-            blinkOn && this.turnSignal === 'right'
+            blinkOn && activeSignal === 'left',
+            blinkOn && activeSignal === 'right'
           );
         }
         this.pushHud();
@@ -1704,7 +1877,13 @@ export class CrashLabEngine {
     } else if (this.signalBlinkOn) {
       this.signalBlinkOn = false;
       this.playerVehicle.visual.setTurnSignals(false, false);
+      this.pushHud();
     }
+
+    const simTimeSec = (now - this.startElapsed) * 0.001;
+    this.world.updateSignals?.(simTimeSec);
+    this.fsdV4.setSimTimeSec(simTimeSec);
+    this.fsdV5.setSimTimeSec(simTimeSec);
 
     const fixedDt = this.lowPowerMode ? 1 / 60 : 1 / 90;
     const maxSteps = this.lowPowerMode ? 3 : 4;
@@ -1719,9 +1898,10 @@ export class CrashLabEngine {
 
     for (const v of this.vehicles) v.visual.updateSoftBody(scaledDt);
     this.vfx.update(scaledDt);
+    if (this.navDestId) this.updateNavVisual(now);
 
     this.updateCamera(rawDt);
-    this.sky.update((now - this.startElapsed) * 0.001, this.camera.position);
+    this.sky.update(simTimeSec, this.camera.position);
     const snap = 0.5;
     const tx = Math.round(this.playerVehicle.x / snap) * snap;
     const tz = Math.round(this.playerVehicle.z / snap) * snap;
@@ -1860,7 +2040,7 @@ export class CrashLabEngine {
       this._wasManualOverride = false;
       if (fsdStepDt > 0) {
         this.syncFsdSnapshots(v);
-        if (this.fsdVersion === 'v4') {
+        if (this.fsdVersion === 'v4' || this.fsdVersion === 'v5') {
           const ext = this._fsd4ExtCtx;
           ext.manualGearbox = this.manualGearbox;
           ext.gearIdx = v.gearIdx;
@@ -1883,7 +2063,8 @@ export class CrashLabEngine {
             (v.visual.wheelDetached[1] ? 1 : 0) +
             (v.visual.wheelDetached[2] ? 1 : 0) +
             (v.visual.wheelDetached[3] ? 1 : 0);
-          this.fsdV4.setExtendedContext(ext);
+          if (this.fsdVersion === 'v5') this.fsdV5.setExtendedContext(ext);
+          else this.fsdV4.setExtendedContext(ext);
         }
         this._lastFsdControl = this.fsd.computeControl(
           fsdStepDt,
@@ -1899,9 +2080,8 @@ export class CrashLabEngine {
 
     if (manualOverride && this.fsd.isEnabled() && !this._wasManualOverride) {
       this._wasManualOverride = true;
-      if (this.fsdVersion === 'v4') {
-        this.fsdV4.notifyManualOverride();
-      }
+      if (this.fsdVersion === 'v5') this.fsdV5.notifyManualOverride();
+      else if (this.fsdVersion === 'v4') this.fsdV4.notifyManualOverride();
     }
 
     return {
@@ -2689,6 +2869,7 @@ export class CrashLabEngine {
         tv.z += wrapDelta;
       }
       this.fsdV4.notifyMotorwayWrap(wrapDelta);
+      this.fsdV5.notifyMotorwayWrap(wrapDelta);
     }
 
     // Recycle distant, flipped, or stalled AI traffic smoothly ahead/flanking the player so action never dies!
@@ -2796,6 +2977,27 @@ export class CrashLabEngine {
   private stepVehicle(v: VehicleBody, dt: number) {
     const spec = v.spec;
     const ctrl = this.getCombinedControl(v, v.isPlayer ? dt : 0);
+
+    if (v.isPlayer && (this.fsdV4.isLearningMode() || this.fsdV5.isLearningMode()) && !this.crashTestActive) {
+      this.syncFsdSnapshots(v);
+      const maxSlip = Math.max(
+        Math.abs(v.wheelSlips[0]),
+        Math.abs(v.wheelSlips[1]),
+        Math.abs(v.wheelSlips[2]),
+        Math.abs(v.wheelSlips[3])
+      );
+      const learner = this.fsdV5.isLearningMode() ? this.fsdV5 : this.fsdV4;
+      learner.observeManualDrive(
+        dt,
+        this.mapId,
+        this._fsdPlayerSnap,
+        this._fsdTrafficSnaps,
+        this.world.colliders,
+        this._fsdPropSnaps,
+        ctrl,
+        maxSlip
+      );
+    }
 
     const cosY = Math.cos(v.yaw);
     const sinY = Math.sin(v.yaw);
@@ -3600,8 +3802,9 @@ export class CrashLabEngine {
       v.damage.glass = Math.min(1, v.damage.glass + normSpeed * 0.5);
     }
 
-    if (v.isPlayer && this.fsd.isEnabled() && impactSpeed > 1.4) {
-      this.fsd.recordCrash({
+    if (v.isPlayer && (this.fsd.isEnabled() || this.fsdV4.isLearningMode() || this.fsdV5.isLearningMode()) && impactSpeed > 1.4) {
+      const target = this.fsdV5.isLearningMode() ? this.fsdV5 : this.fsdV4.isLearningMode() ? this.fsdV4 : this.fsd;
+      target.recordCrash({
         mapId: this.mapId,
         x: v.x,
         z: v.z,
@@ -3962,7 +4165,26 @@ export class CrashLabEngine {
       lowPowerMode: this.lowPowerMode,
       fsd: this.fsd.getHudState(this.mapId, v.x),
       fsdVersion: this.fsdVersion,
-      fsdDiagnostics: this.fsdVersion === 'v4' ? this.fsdV4.getDiagnosticsSnapshot() : null,
+      fsdProfile: this.fsdVersion === 'v5' ? this.fsdV5.getProfile() : this.fsdV4.getProfile(),
+      fsdDiagnostics:
+        this.fsdVersion === 'v5'
+          ? this.fsdV5.getDiagnosticsSnapshot()
+          : this.fsdVersion === 'v4'
+            ? this.fsdV4.getDiagnosticsSnapshot()
+            : null,
+      fsdLearning:
+        this.fsdVersion === 'v5'
+          ? this.fsdV5.getLearningHudState(this.mapId)
+          : this.fsdV4.getLearningHudState(this.mapId),
+      nav: computeNavSnapshot(
+        this.mapId,
+        v.x,
+        v.z,
+        v.yaw,
+        Math.hypot(v.vx, v.vz),
+        this.navDestId,
+        this._navRouteBuf
+      ),
     });
   }
 
@@ -3987,6 +4209,13 @@ export class CrashLabEngine {
     this.propDisposables.forEach((d) => d.dispose());
     this.fsdV3.dispose();
     this.fsdV4.dispose();
+    this.fsdV5.dispose();
+    this.navLine.geometry.dispose();
+    this.navLineMat.dispose();
+    this.navBeaconRing.geometry.dispose();
+    this.navBeaconMat.dispose();
+    this.navBeaconBeam.geometry.dispose();
+    this.navBeaconBeamMat.dispose();
     this.vfx.dispose();
     this.world.dispose();
     this.sky.dispose();

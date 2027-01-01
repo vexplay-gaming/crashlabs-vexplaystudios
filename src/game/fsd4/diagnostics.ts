@@ -2,6 +2,7 @@ import type {
   FsdDecisionLogEntry,
   FsdDiagnosticsSnapshot,
   FsdIntent,
+  FsdProfile,
   FsdRiskLogEntry,
   MapId,
   SurfaceType,
@@ -58,6 +59,13 @@ function defaultMemory(): Fsd4MemoryData {
       wrongway: 1.60,
     },
     hazards: {},
+    humanDemo: {
+      totalMeters: 0,
+      lessons: 0,
+      smoothnessPct: 78,
+      cornerPacePct: 85,
+      lastLesson: 'Drive manually to teach FSD 4.0',
+    },
     lastLesson: 'FSD 4.0 rule-based policy ready',
   };
 }
@@ -88,11 +96,24 @@ export class Fsd4Diagnostics {
   // Session counters
   public sessionCrashes = 0;
   public cleanStreakMeters = 0;
+  public sessionDemoMeters = 0;
+  public sessionDemoLessons = 0;
   public lastDangerSource = '';
   public lastDangerSpeed = 0;
   public wrapEventsDetected = 0;
+  private lastDemoLessonAtMs = 0;
+  private lastDemoPaceAtMs = 0;
+  private lastDemoBrakeAtMs = 0;
+  private lastDemoPassAtMs = 0;
+  private lastDemoWallAtMs = 0;
+  private lastDemoSurfaceAtMs = 0;
+  private lastDemoEvadeAtMs = 0;
+  private lastDemoSmoothAtMs = 0;
+  private lastDemoCornerAtMs = 0;
 
   // Cached latest values for HUD diagnostics snapshot
+  public activeProfile: FsdProfile = 'standard';
+  public signalState: 'none' | 'green' | 'amber' | 'red' = 'none';
   public trackedTraffic = 0;
   public nearbyObstacles = 0;
   public roadZone = 'arena';
@@ -191,6 +212,16 @@ export class Fsd4Diagnostics {
         },
         roleCaution,
         hazards,
+        humanDemo: {
+          totalMeters: Math.max(0, finiteNumber(parsed.humanDemo?.totalMeters, 0)),
+          lessons: Math.max(0, Math.floor(finiteNumber(parsed.humanDemo?.lessons, 0))),
+          smoothnessPct: clamp(finiteNumber(parsed.humanDemo?.smoothnessPct, 78), 25, 100),
+          cornerPacePct: clamp(finiteNumber(parsed.humanDemo?.cornerPacePct, 85), 55, 125),
+          lastLesson:
+            typeof parsed.humanDemo?.lastLesson === 'string'
+              ? parsed.humanDemo.lastLesson.slice(0, 64)
+              : 'Drive manually to teach FSD 4.0',
+        },
         lastLesson: typeof parsed.lastLesson === 'string'
           ? parsed.lastLesson.slice(0, 64)
           : base.lastLesson,
@@ -224,6 +255,8 @@ export class Fsd4Diagnostics {
     this.memory = defaultMemory();
     this.sessionCrashes = 0;
     this.cleanStreakMeters = 0;
+    this.sessionDemoMeters = 0;
+    this.sessionDemoLessons = 0;
     this.lastDangerSource = '';
     this.lastDangerSpeed = 0;
     this.decisionHead = 0;
@@ -438,6 +471,202 @@ export class Fsd4Diagnostics {
     }
   }
 
+  private ensureHumanDemo() {
+    if (!this.memory.humanDemo) {
+      this.memory.humanDemo = {
+        totalMeters: 0,
+        lessons: 0,
+        smoothnessPct: 78,
+        cornerPacePct: 85,
+        lastLesson: 'Drive manually to teach FSD 4.0',
+      };
+    }
+    if (this.memory.humanDemo.smoothnessPct === undefined) {
+      this.memory.humanDemo.smoothnessPct = 78;
+    }
+    if (this.memory.humanDemo.cornerPacePct === undefined) {
+      this.memory.humanDemo.cornerPacePct = 85;
+    }
+    return this.memory.humanDemo;
+  }
+
+  private commitDemoLesson(label: string) {
+    const demo = this.ensureHumanDemo();
+    demo.lessons += 1;
+    demo.lastLesson = label.slice(0, 64);
+    this.memory.lastLesson = demo.lastLesson;
+    this.sessionDemoLessons += 1;
+    this.lastDemoLessonAtMs = performance.now();
+    this.saveMemory(false);
+  }
+
+  public resetLearningSession() {
+    this.sessionDemoMeters = 0;
+    this.sessionDemoLessons = 0;
+    this.lastDemoLessonAtMs = 0;
+  }
+
+  public recordDemoDistance(
+    distM: number,
+    mapId: MapId,
+    speedMs: number,
+    speedLimitMs: number,
+    surface: SurfaceType,
+    maxWheelSlip: number
+  ) {
+    if (distM <= 0 || distM > 20) return;
+    const demo = this.ensureHumanDemo();
+    demo.totalMeters += distM;
+    this.sessionDemoMeters += distM;
+    this.memory.totalCleanMeters += distM * 0.5;
+
+    const now = performance.now();
+
+    // Learn preferred cruising pace relative to road limit when cruising steadily
+    if (
+      surface === 'tarmac' &&
+      speedMs > 7 &&
+      speedLimitMs > 8 &&
+      maxWheelSlip < 9 &&
+      now - this.lastDemoPaceAtMs > 4200
+    ) {
+      this.lastDemoPaceAtMs = now;
+      const ratio = clamp(speedMs / speedLimitMs, 0.50, 1.16);
+      const prev = this.memory.mapSpeedGain[mapId];
+      const next = clamp(prev * 0.86 + ratio * 0.14, 0.50, 1.16);
+      if (Math.abs(next - prev) >= 0.008) {
+        this.memory.mapSpeedGain[mapId] = next;
+        this.commitDemoLesson(`Learned ${Math.round(next * 100)}% ${mapId} pace`);
+      }
+    }
+
+    // Learn surface grip trust from real driving stability or heavy wheelspin
+    if (surface !== 'tarmac' && speedMs > 5 && now - this.lastDemoSurfaceAtMs > 3800) {
+      this.lastDemoSurfaceAtMs = now;
+      const prev = this.memory.surfaceGripTrust[surface];
+      if (maxWheelSlip > 16) {
+        const next = clamp(prev - 0.035, 0.30, 0.98);
+        this.memory.surfaceGripTrust[surface] = next;
+        this.commitDemoLesson(`Lowered ${surface} trust after slip`);
+      } else if (maxWheelSlip < 8) {
+        const target = clamp((speedMs / Math.max(10, speedLimitMs)) * 0.95, 0.42, 0.98);
+        const next = clamp(prev * 0.88 + target * 0.12, 0.30, 0.98);
+        if (Math.abs(next - prev) >= 0.01) {
+          this.memory.surfaceGripTrust[surface] = next;
+          this.commitDemoLesson(`Adapted ${surface} grip (${Math.round(next * 100)}%)`);
+        }
+      }
+    }
+  }
+
+  public recordDemoBrakingTtc(ttcSec: number, leadRole?: string) {
+    const now = performance.now();
+    if (now - this.lastDemoBrakeAtMs < 2400) return;
+    if (!Number.isFinite(ttcSec) || ttcSec < 0.5 || ttcSec > 4.5) return;
+    this.lastDemoBrakeAtMs = now;
+    const clampedTtc = clamp(ttcSec, 0.9, 3.0);
+    const prev = this.memory.brakingLead;
+    const next = clamp(prev * 0.72 + clampedTtc * 0.28, 0.9, 3.0);
+    this.memory.brakingLead = next;
+    const tag = leadRole ? ` vs ${leadRole}` : '';
+    this.commitDemoLesson(`Learned ${next.toFixed(1)}s brake lead${tag}`);
+  }
+
+  public recordDemoPass(lateralGapM: number, leadRole?: string) {
+    const now = performance.now();
+    if (now - this.lastDemoPassAtMs < 2600) return;
+    if (!Number.isFinite(lateralGapM) || lateralGapM < 0.6 || lateralGapM > 5.5) return;
+    this.lastDemoPassAtMs = now;
+    const target = clamp(lateralGapM, 1.2, 5.0);
+    const next = clamp(this.memory.safetyMargin * 0.76 + target * 0.24, 1.2, 5.0);
+    this.memory.safetyMargin = next;
+    const tag = leadRole ? ` vs ${leadRole}` : '';
+    this.commitDemoLesson(`Learned ${next.toFixed(1)}m passing gap${tag}`);
+  }
+
+  public recordDemoWallClearance(clearanceM: number) {
+    const now = performance.now();
+    if (now - this.lastDemoWallAtMs < 4000) return;
+    if (!Number.isFinite(clearanceM) || clearanceM < 0.6 || clearanceM > 4.8) return;
+    this.lastDemoWallAtMs = now;
+    const target = clamp(clearanceM, 1.1, 4.4);
+    const next = clamp(this.memory.wallMargin * 0.80 + target * 0.20, 1.1, 4.4);
+    this.memory.wallMargin = next;
+    this.commitDemoLesson(`Learned ${next.toFixed(1)}m barrier gap`);
+  }
+
+  public recordDemoEvasion(kind: 'swerve' | 'brake', leadRole?: string) {
+    const now = performance.now();
+    if (now - this.lastDemoEvadeAtMs < 2400) return;
+    this.lastDemoEvadeAtMs = now;
+    const prev = this.memory.dodgeAggression;
+    const next = kind === 'swerve'
+      ? clamp(prev + 0.08, 0.7, 2.4)
+      : clamp(prev - 0.05, 0.7, 2.4);
+    this.memory.dodgeAggression = next;
+    const tag = leadRole ? ` (${leadRole})` : '';
+    this.commitDemoLesson(
+      kind === 'swerve'
+        ? `Learned swerve-first dodge${tag}`
+        : `Learned brake-first style${tag}`
+    );
+  }
+
+  public recordDemoCrash(label: string) {
+    this.commitDemoLesson(`Mapped crash: ${label}`);
+  }
+
+  public recordDemoSmoothness(pedalRatePerSec: number) {
+    const now = performance.now();
+    if (now - this.lastDemoSmoothAtMs < 1400) return;
+    if (!Number.isFinite(pedalRatePerSec) || pedalRatePerSec < 0) return;
+    this.lastDemoSmoothAtMs = now;
+    const demo = this.ensureHumanDemo();
+    // 0.2/s = silky (~96%), 3.5/s+ = aggressive stomping (~42%)
+    const sampleScore = clamp(100 - pedalRatePerSec * 16.5, 30, 100);
+    const prev = demo.smoothnessPct ?? 78;
+    demo.smoothnessPct = clamp(prev * 0.86 + sampleScore * 0.14, 25, 100);
+    this.saveMemory(false);
+  }
+
+  public recordDemoCornerPace(latG: number) {
+    const now = performance.now();
+    if (now - this.lastDemoCornerAtMs < 1600) return;
+    if (!Number.isFinite(latG) || latG < 0.18 || latG > 2.2) return;
+    this.lastDemoCornerAtMs = now;
+    const demo = this.ensureHumanDemo();
+    // 0.25G = relaxed (~68%), 0.55G = normal (~88%), 0.90G+ = spirited (~116%)
+    const targetPct = clamp(55 + (latG - 0.15) * 82, 55, 125);
+    const prev = demo.cornerPacePct ?? 85;
+    const next = clamp(prev * 0.84 + targetPct * 0.16, 55, 125);
+    demo.cornerPacePct = next;
+    if (Math.abs(next - prev) >= 2.2) {
+      this.commitDemoLesson(`Corner pace ${Math.round(next)}% (${latG.toFixed(2)}G)`);
+    }
+  }
+
+  public getSmoothnessPct(): number {
+    return Math.round(this.memory.humanDemo?.smoothnessPct ?? 78);
+  }
+
+  public getCornerPacePct(): number {
+    return Math.round(this.memory.humanDemo?.cornerPacePct ?? 85);
+  }
+
+  public getSuggestedProfile(): FsdProfile {
+    const smooth = this.memory.humanDemo?.smoothnessPct ?? 78;
+    const corner = this.memory.humanDemo?.cornerPacePct ?? 85;
+    const pace = (this.memory.mapSpeedGain.desert + this.memory.mapSpeedGain.motorway) * 0.5;
+    const brakeLead = this.memory.brakingLead;
+    if (corner >= 98 || (pace >= 0.95 && brakeLead < 1.35)) return 'hurry';
+    if (smooth >= 84 && corner <= 80 && brakeLead >= 1.55) return 'chill';
+    return 'standard';
+  }
+
+  public getDemoLastLessonAgeMs(): number {
+    return this.lastDemoLessonAtMs > 0 ? performance.now() - this.lastDemoLessonAtMs : Infinity;
+  }
+
   public getHazardCount(): number {
     return Object.keys(this.memory.hazards).length;
   }
@@ -496,6 +725,16 @@ export class Fsd4Diagnostics {
       reverseGuardActive: this.reverseGuardActive,
       wrapEventsDetected: this.wrapEventsDetected,
       hazardMemoryCount: this.getHazardCount(),
+      safetyMarginM: Math.round(this.memory.safetyMargin * 10) / 10,
+      wallMarginM: Math.round(this.memory.wallMargin * 10) / 10,
+      brakingLeadSec: Math.round(this.memory.brakingLead * 100) / 100,
+      dodgeAggression: Math.round(this.memory.dodgeAggression * 100) / 100,
+      demoKm: Math.round((this.memory.humanDemo?.totalMeters ?? 0) / 10) / 100,
+      demoLessons: this.memory.humanDemo?.lessons ?? 0,
+      profile: this.activeProfile,
+      signalState: this.signalState,
+      smoothnessPct: this.getSmoothnessPct(),
+      cornerPacePct: this.getCornerPacePct(),
       decisionLogs,
       riskLogs,
     };

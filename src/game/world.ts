@@ -13,6 +13,47 @@ export interface RampDef {
   type: 'ramp' | 'bridge' | 'bump';
 }
 
+export type SignalPhase = 'green' | 'amber' | 'red';
+
+export interface IntersectionDef {
+  id: string;
+  name: string;
+  cx: number;
+  cz: number;
+  halfSize: number;
+  stopOffset: number;
+  cycleOffsetSec: number;
+}
+
+export const DESERT_INTERSECTIONS: readonly IntersectionDef[] = [
+  { id: 'desert_south_jct', name: 'South Junction', cx: 0, cz: 22, halfSize: 9.0, stopOffset: 11.4, cycleOffsetSec: 0 },
+  { id: 'desert_north_jct', name: 'North Junction', cx: 0, cz: -86, halfSize: 9.0, stopOffset: 11.4, cycleOffsetSec: 11.5 },
+];
+
+export const GRID_INTERSECTIONS: readonly IntersectionDef[] = [
+  { id: 'grid_south_jct', name: 'South Junction', cx: 0, cz: 22, halfSize: 9.0, stopOffset: 11.4, cycleOffsetSec: 0 },
+  { id: 'grid_north_jct', name: 'North Junction', cx: 0, cz: -86, halfSize: 9.0, stopOffset: 11.4, cycleOffsetSec: 11.5 },
+];
+
+export function getWorldIntersections(mapId: MapId): readonly IntersectionDef[] {
+  if (mapId === 'desert') return DESERT_INTERSECTIONS;
+  if (mapId === 'grid') return GRID_INTERSECTIONS;
+  return [];
+}
+
+export function getSignalPhase(inter: IntersectionDef, axis: 'ns' | 'ew', timeSec: number): SignalPhase {
+  const cycle = 23.0;
+  const t = ((timeSec + inter.cycleOffsetSec) % cycle + cycle) % cycle;
+  if (axis === 'ns') {
+    if (t < 9.0) return 'green';
+    if (t < 11.5) return 'amber';
+    return 'red';
+  }
+  if (t < 11.5) return 'red';
+  if (t < 20.5) return 'green';
+  return 'amber';
+}
+
 export interface WorldData {
   mapId: MapId;
   colliders: StaticBoxCollider[];
@@ -25,6 +66,7 @@ export interface WorldData {
     color: number;
   }>;
   getSurfaceInfo: (x: number, z: number) => SurfaceInfo;
+  updateSignals?: (timeSec: number) => void;
   group: THREE.Group;
   dispose: () => void;
 }
@@ -1302,12 +1344,143 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     }
   }
 
+  // Signalized 4-Way Intersections (Desert & Grid Lab) with zebra crosswalks, stop lines & live cycling lights
+  const intersections = getWorldIntersections(mapId);
+  const signalAnimators: Array<{
+    inter: IntersectionDef;
+    nsRed: THREE.MeshBasicMaterial;
+    nsAmb: THREE.MeshBasicMaterial;
+    nsGrn: THREE.MeshBasicMaterial;
+    ewRed: THREE.MeshBasicMaterial;
+    ewAmb: THREE.MeshBasicMaterial;
+    ewGrn: THREE.MeshBasicMaterial;
+  }> = [];
+
+  if (intersections.length > 0) {
+    const paintMat = track(new THREE.MeshBasicMaterial({
+      color: 0xf1f5f9,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }));
+    const boxDarkMat = track(new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.6, metalness: 0.35 }));
+    const poleGeo = track(new THREE.CylinderGeometry(0.14, 0.2, 6.2, 8));
+    const armGeo = track(new THREE.BoxGeometry(4.2, 0.18, 0.18));
+    const housingGeo = track(new THREE.BoxGeometry(0.62, 1.65, 0.42));
+    const bulbGeo = track(new THREE.CircleGeometry(0.19, 12));
+    const stopBarGeoNS = track(new THREE.PlaneGeometry(7.2, 0.62));
+    stopBarGeoNS.rotateX(-Math.PI / 2);
+    const stopBarGeoEW = track(new THREE.PlaneGeometry(0.62, 7.2));
+    stopBarGeoEW.rotateX(-Math.PI / 2);
+    const stripeNS = track(new THREE.PlaneGeometry(0.55, 2.2));
+    stripeNS.rotateX(-Math.PI / 2);
+    const stripeEW = track(new THREE.PlaneGeometry(2.2, 0.55));
+    stripeEW.rotateX(-Math.PI / 2);
+
+    for (const inter of intersections) {
+      const nsRed = track(new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+      const nsAmb = track(new THREE.MeshBasicMaterial({ color: 0x3b2a08 }));
+      const nsGrn = track(new THREE.MeshBasicMaterial({ color: 0x0b3a24 }));
+      const ewRed = track(new THREE.MeshBasicMaterial({ color: 0x3f0d0d }));
+      const ewAmb = track(new THREE.MeshBasicMaterial({ color: 0x3b2a08 }));
+      const ewGrn = track(new THREE.MeshBasicMaterial({ color: 0x22c55e }));
+      signalAnimators.push({ inter, nsRed, nsAmb, nsGrn, ewRed, ewAmb, ewGrn });
+
+      const hs = inter.halfSize;
+      const so = inter.stopOffset;
+
+      // White stop lines on all 4 right-hand approaches
+      const stopS = new THREE.Mesh(stopBarGeoNS, paintMat);
+      stopS.position.set(inter.cx + 3.6, 0.024, inter.cz + so);
+      const stopN = new THREE.Mesh(stopBarGeoNS, paintMat);
+      stopN.position.set(inter.cx - 3.6, 0.024, inter.cz - so);
+      const stopE = new THREE.Mesh(stopBarGeoEW, paintMat);
+      stopE.position.set(inter.cx + so, 0.024, inter.cz - 3.6);
+      const stopW = new THREE.Mesh(stopBarGeoEW, paintMat);
+      stopW.position.set(inter.cx - so, 0.024, inter.cz + 3.6);
+      group.add(stopS, stopN, stopE, stopW);
+
+      // Zebra crosswalks on all 4 sides
+      for (let k = -6; k <= 6; k += 2.0) {
+        const s1 = new THREE.Mesh(stripeNS, paintMat);
+        s1.position.set(inter.cx + k, 0.022, inter.cz + hs);
+        const s2 = new THREE.Mesh(stripeNS, paintMat);
+        s2.position.set(inter.cx + k, 0.022, inter.cz - hs);
+        const e1 = new THREE.Mesh(stripeEW, paintMat);
+        e1.position.set(inter.cx + hs, 0.022, inter.cz + k);
+        const e2 = new THREE.Mesh(stripeEW, paintMat);
+        e2.position.set(inter.cx - hs, 0.022, inter.cz + k);
+        group.add(s1, s2, e1, e2);
+      }
+
+      // 2 diagonal overhead signal masts placed safely OUTSIDE driving lanes
+      const masts: Array<{ x: number; z: number; armDirX: number; armDirZ: number; nsFaceYaw: number; ewFaceYaw: number }> = [
+        { x: inter.cx + 12.2, z: inter.cz - 11.8, armDirX: -1, armDirZ: 0, nsFaceYaw: 0, ewFaceYaw: -Math.PI / 2 },
+        { x: inter.cx - 12.2, z: inter.cz + 11.8, armDirX: 1, armDirZ: 0, nsFaceYaw: Math.PI, ewFaceYaw: Math.PI / 2 },
+      ];
+
+      for (const m of masts) {
+        const pole = new THREE.Mesh(poleGeo, steelMat);
+        pole.position.set(m.x, 3.1, m.z);
+        group.add(pole);
+
+        const arm = new THREE.Mesh(armGeo, steelMat);
+        arm.position.set(m.x + m.armDirX * 2.0, 5.8, m.z + m.armDirZ * 2.0);
+        group.add(arm);
+
+        // N/S facing signal head (visible from approaching North/South cars)
+        const nsHead = new THREE.Group();
+        nsHead.position.set(m.x + m.armDirX * 3.8, 5.7, m.z);
+        nsHead.rotation.y = m.nsFaceYaw;
+        nsHead.add(new THREE.Mesh(housingGeo, boxDarkMat));
+        const nr = new THREE.Mesh(bulbGeo, nsRed); nr.position.set(0, 0.48, 0.22);
+        const na = new THREE.Mesh(bulbGeo, nsAmb); na.position.set(0, 0, 0.22);
+        const ng = new THREE.Mesh(bulbGeo, nsGrn); ng.position.set(0, -0.48, 0.22);
+        nsHead.add(nr, na, ng);
+        group.add(nsHead);
+
+        // E/W facing signal head
+        const ewHead = new THREE.Group();
+        ewHead.position.set(m.x + m.armDirX * 1.4, 5.3, m.z);
+        ewHead.rotation.y = m.ewFaceYaw;
+        ewHead.add(new THREE.Mesh(housingGeo, boxDarkMat));
+        const er = new THREE.Mesh(bulbGeo, ewRed); er.position.set(0, 0.48, 0.22);
+        const ea = new THREE.Mesh(bulbGeo, ewAmb); ea.position.set(0, 0, 0.22);
+        const eg = new THREE.Mesh(bulbGeo, ewGrn); eg.position.set(0, -0.48, 0.22);
+        ewHead.add(er, ea, eg);
+        group.add(ewHead);
+
+        colliders.push({
+          id: `${inter.id}_pole_${m.x > 0 ? 'e' : 'w'}`,
+          cx: m.x, cy: 3.1, cz: m.z, hx: 0.3, hy: 3.1, hz: 0.3,
+          rotY: 0, friction: 0.5, restitution: 0.3, kind: 'pillar',
+        });
+      }
+    }
+  }
+
+  const updateSignals = (timeSec: number) => {
+    for (let i = 0; i < signalAnimators.length; i++) {
+      const a = signalAnimators[i];
+      const ns = getSignalPhase(a.inter, 'ns', timeSec);
+      const ew = getSignalPhase(a.inter, 'ew', timeSec);
+      a.nsRed.color.setHex(ns === 'red' ? 0xff2d2d : 0x3a0f0f);
+      a.nsAmb.color.setHex(ns === 'amber' ? 0xffbf24 : 0x3a2b0a);
+      a.nsGrn.color.setHex(ns === 'green' ? 0x22e568 : 0x0b3a20);
+      a.ewRed.color.setHex(ew === 'red' ? 0xff2d2d : 0x3a0f0f);
+      a.ewAmb.color.setHex(ew === 'amber' ? 0xffbf24 : 0x3a2b0a);
+      a.ewGrn.color.setHex(ew === 'green' ? 0x22e568 : 0x0b3a20);
+    }
+  };
+  updateSignals(0);
+
   return {
     mapId,
     colliders,
     ramps,
     propSpawns,
     getSurfaceInfo: (x: number, z: number) => querySurfaceInfo(x, z, mapId),
+    updateSignals: signalAnimators.length > 0 ? updateSignals : undefined,
     group,
     dispose() {
       disposables.forEach((d) => d.dispose());

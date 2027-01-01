@@ -6,7 +6,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Eye,
   Gamepad2,
+  GraduationCap,
   Grid,
   Megaphone,
   Minus,
@@ -24,6 +26,8 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { NavWidget } from './components/NavWidget';
+import { RealWorldLab } from './components/RealWorldLab';
 import { CrashLabEngine } from './game/physics';
 import {
   HudSnapshot,
@@ -111,7 +115,43 @@ const INITIAL_HUD: HudSnapshot = {
     sessionCrashes: 0,
   },
   fsdVersion: 'v3',
+  fsdProfile: 'standard',
   fsdDiagnostics: null,
+  fsdLearning: {
+    active: false,
+    demoKm: 0,
+    sessionMeters: 0,
+    lessonsLearned: 0,
+    sessionLessons: 0,
+    brakingLeadSec: 1.55,
+    safetyMarginM: 2.2,
+    wallMarginM: 1.9,
+    dodgeAggression: 1.2,
+    pacePct: 86,
+    smoothnessPct: 78,
+    cornerPacePct: 85,
+    suggestedProfile: 'standard',
+    lastLesson: 'Drive manually to teach FSD 4.0',
+  },
+  nav: {
+    active: false,
+    currentRoad: 'Proving Ground Apron',
+    zoneDetail: 'Dry Tarmac',
+    heading: 'N',
+    playerX: 0,
+    playerZ: 0,
+    playerYaw: 0,
+    destinationId: null,
+    destinationName: '',
+    distanceM: 0,
+    etaSec: 0,
+    maneuver: 'none',
+    instruction: '',
+    nextRoad: '',
+    targetX: 0,
+    targetZ: 0,
+    arrived: false,
+  },
 };
 
 const SURFACE_LABEL: Record<SurfaceType, string> = {
@@ -155,6 +195,11 @@ export default function App() {
   const [dockOpen, setDockOpen] = useState(true);
   const [garageOpen, setGarageOpen] = useState(false);
   const [fsdDiagOpen, setFsdDiagOpen] = useState(false);
+  const [visionLabOpen, setVisionLabOpen] = useState(false);
+
+  useEffect(() => {
+    engineRef.current?.setPaused(visionLabOpen);
+  }, [visionLabOpen]);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -163,9 +208,13 @@ export default function App() {
     engineRef.current = engine;
 
     const handleKeys = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        setGarageOpen(false);
+        setVisionLabOpen(false);
+        return;
+      }
       if (e.code === 'KeyH') setDockOpen((prev) => !prev);
       else if (e.code === 'KeyG') setGarageOpen((prev) => !prev);
-      else if (e.code === 'Escape') setGarageOpen(false);
     };
     window.addEventListener('keydown', handleKeys);
 
@@ -197,24 +246,31 @@ export default function App() {
       {/* Full-viewport 3D WebGL canvas */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 
-      {/* Top-Left Brand Wordmark & Quiet Controls Hint */}
-      <div className="pointer-events-none absolute top-4 left-5 z-10 flex flex-col gap-1">
-        <div className="font-display text-2xl font-bold tracking-wide text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.6)]">
-          CrashLab
+      {/* Top-Left Brand Wordmark, Quiet Controls Hint & Live Road Name / GPS Nav */}
+      <div className="pointer-events-none absolute top-4 left-5 z-20 flex flex-col items-start gap-2">
+        <div className="flex flex-col gap-0.5">
+          <div className="font-display text-2xl font-bold tracking-wide text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.6)]">
+            CrashLab
+          </div>
+          <div className="text-[12px] text-slate-200/90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
+            {hud.gamepadConnected ? (
+              <>
+                RT/LT Drive <span aria-hidden="true">·</span> R3 FSD <span aria-hidden="true">·</span> LB/RB Signal <span aria-hidden="true">·</span> D-Pad Speed/Cars{' '}
+                <span aria-hidden="true">·</span> A Drift <span aria-hidden="true">·</span> X Repair <span aria-hidden="true">·</span> Y Cam
+              </>
+            ) : (
+              <>
+                WASD Drive <span aria-hidden="true">·</span> R FSD <span aria-hidden="true">·</span> Q/E Signal <span aria-hidden="true">·</span> -/+ Speed{' '}
+                <span aria-hidden="true">·</span> Space Drift <span aria-hidden="true">·</span> G Garage <span aria-hidden="true">·</span> V Repair
+              </>
+            )}
+          </div>
         </div>
-        <div className="text-[12px] text-slate-200/90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
-          {hud.gamepadConnected ? (
-            <>
-              RT/LT Drive <span aria-hidden="true">·</span> R3 FSD <span aria-hidden="true">·</span> LB/RB Signal <span aria-hidden="true">·</span> D-Pad Speed/Cars{' '}
-              <span aria-hidden="true">·</span> A Drift <span aria-hidden="true">·</span> X Repair <span aria-hidden="true">·</span> Y Cam
-            </>
-          ) : (
-            <>
-              WASD Drive <span aria-hidden="true">·</span> R FSD <span aria-hidden="true">·</span> Q/E Signal <span aria-hidden="true">·</span> -/+ Speed{' '}
-              <span aria-hidden="true">·</span> Space Drift <span aria-hidden="true">·</span> G Garage <span aria-hidden="true">·</span> V Repair
-            </>
-          )}
-        </div>
+        <NavWidget
+          mapId={hud.mapId}
+          nav={hud.nav}
+          onSelectDestination={(destId) => engineRef.current?.setNavDestination(destId)}
+        />
       </div>
 
       {/* Top-Right Compact Telemetry Stack */}
@@ -406,32 +462,64 @@ export default function App() {
             onClick={() => engineRef.current?.setFsdEnabled(!hud.fsd.enabled)}
             className={`hud-surface-subtle px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
               hud.fsd.enabled
-                ? hud.fsdVersion === 'v4'
-                  ? 'text-sky-300 border border-sky-400/50 bg-sky-500/15'
-                  : 'text-emerald-300 border border-emerald-400/50 bg-emerald-500/15'
+                ? hud.fsdVersion === 'v5'
+                  ? 'text-indigo-200 border border-indigo-400/55 bg-indigo-500/20'
+                  : hud.fsdVersion === 'v4'
+                    ? 'text-sky-300 border border-sky-400/50 bg-sky-500/15'
+                    : 'text-emerald-300 border border-emerald-400/50 bg-emerald-500/15'
                 : 'text-slate-200 hover:text-white'
             }`}
             title="Toggle Full Self-Driving (R / R3)"
           >
             <Navigation className="w-3.5 h-3.5" />
-            <span>{hud.fsdVersion === 'v4' ? 'FSD 4' : 'FSD 3'}</span>
+            <span>{hud.fsdVersion === 'v5' ? 'FSD 5' : hud.fsdVersion === 'v4' ? 'FSD 4' : 'FSD 3'}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => engineRef.current?.setFsdVersion(hud.fsdVersion === 'v3' ? 'v4' : 'v3')}
-            className={`hud-surface-subtle px-2 py-1 rounded-md text-[10px] font-mono-num font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
-              hud.fsdVersion === 'v4'
-                ? 'text-sky-300 border border-sky-400/40'
-                : 'text-slate-300 hover:text-white'
+            onClick={() => engineRef.current?.setFsdLearningMode(!hud.fsdLearning.active)}
+            className={`hud-surface-subtle px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              hud.fsdLearning.active
+                ? 'text-amber-300 border border-amber-400/50 bg-amber-500/15'
+                : 'text-slate-200 hover:text-white'
             }`}
             title={
-              hud.fsdVersion === 'v4'
-                ? 'Active: FSD 4.0 — EXPERIMENTAL (click for FSD 3.0 — STABLE)'
-                : 'Active: FSD 3.0 — STABLE (click for FSD 4.0 — EXPERIMENTAL)'
+              hud.fsdLearning.active
+                ? `Stop Learning Mode (saves everything ${hud.fsdVersion === 'v5' ? 'FSD 5.0' : 'FSD 4.0'} learned)`
+                : `Drive manually so ${hud.fsdVersion === 'v5' ? 'FSD 5.0' : 'FSD 4.0'} learns from your driving style`
             }
           >
-            {hud.fsdVersion === 'v4' ? '4.0 EXP' : '3.0'}
+            <GraduationCap className="w-3.5 h-3.5" />
+            <span>{hud.fsdLearning.active ? 'Learning' : 'Learn'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              engineRef.current?.setFsdVersion(
+                hud.fsdVersion === 'v3' ? 'v4' : hud.fsdVersion === 'v4' ? 'v5' : 'v3'
+              )
+            }
+            className={`hud-surface-subtle px-2 py-1 rounded-md text-[10px] font-mono-num font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+              hud.fsdVersion === 'v5'
+                ? 'text-indigo-200 border border-indigo-400/50'
+                : hud.fsdVersion === 'v4'
+                  ? 'text-sky-300 border border-sky-400/40'
+                  : 'text-slate-300 hover:text-white'
+            }`}
+            title="Cycle FSD version: 3.0 → 4.0 → 5.0"
+          >
+            {hud.fsdVersion === 'v5' ? '5.0 PRO' : hud.fsdVersion === 'v4' ? '4.0 EXP' : '3.0'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setVisionLabOpen(true)}
+            className="hud-surface-subtle px-2.5 py-1 rounded-md text-[11px] font-semibold text-cyan-200 border border-cyan-400/40 hover:bg-cyan-500/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            title="Open FSD 5.0 Real-World Vision Lab (upload dashcam video or live camera)"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Real Video</span>
           </button>
 
           <button
@@ -543,11 +631,13 @@ export default function App() {
 
       {/* Collapsible Bottom Control Dock (replaced directly by FSD Autopilot UI while FSD is active) */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[97vw]">
-        {hud.fsd.enabled && hud.fsdVersion === 'v4' && fsdDiagOpen && hud.fsdDiagnostics && (
-          <div className="hud-surface rounded-xl px-3.5 py-2.5 w-full max-w-[660px] border border-sky-400/35 text-[10px] font-mono-num text-slate-200 flex flex-col gap-2">
+        {hud.fsd.enabled && (hud.fsdVersion === 'v4' || hud.fsdVersion === 'v5') && fsdDiagOpen && hud.fsdDiagnostics && (
+          <div className={`hud-surface rounded-xl px-3.5 py-2.5 w-full max-w-[660px] border text-[10px] font-mono-num text-slate-200 flex flex-col gap-2 ${
+            hud.fsdVersion === 'v5' ? 'border-indigo-400/45' : 'border-sky-400/35'
+          }`}>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-1.5">
-              <span className="font-semibold text-sky-300 tracking-wide uppercase">
-                FSD 4.0 Experimental · Rule-Based Adaptation
+              <span className={`font-semibold tracking-wide uppercase ${hud.fsdVersion === 'v5' ? 'text-indigo-200' : 'text-sky-300'}`}>
+                {hud.fsdVersion === 'v5' ? 'FSD 5.0 · Quintic Spline & IDM Planner' : 'FSD 4.0 Experimental · Rule-Based Adaptation'}
               </span>
               <span className="text-slate-400">
                 {hud.fsdDiagnostics.avgUpdateMs.toFixed(2)}ms avg · {hud.fsdDiagnostics.peakUpdateMs.toFixed(2)}ms peak
@@ -562,6 +652,32 @@ export default function App() {
               <span>Hazards: <strong className="text-white">{hud.fsdDiagnostics.hazardMemoryCount} cells</strong></span>
               <span>Wraps: <strong className="text-white">{hud.fsdDiagnostics.wrapEventsDetected}</strong></span>
               <span>Rev Guard: <strong className={hud.fsdDiagnostics.reverseGuardActive ? 'text-amber-300' : 'text-slate-400'}>{hud.fsdDiagnostics.reverseGuardActive ? 'ON' : 'off'}</strong></span>
+            </div>
+            {hud.fsdVersion === 'v5' && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1 text-slate-300 border-t border-white/10 pt-1">
+                <span>Planner: <strong className="text-cyan-300">{hud.fsdDiagnostics.plannerMode ?? 'quintic'}</strong></span>
+                <span>Lattices: <strong className="text-white">{hud.fsdDiagnostics.candidatesEvaluated ?? 0} paths</strong></span>
+                <span>IDM Accel: <strong className="text-indigo-200">{(hud.fsdDiagnostics.idmAccelMs2 ?? 0).toFixed(2)} m/s²</strong></span>
+                <span>Cut-In: <strong className={hud.fsdDiagnostics.cutInRisk ? 'text-amber-300' : 'text-emerald-300'}>{hud.fsdDiagnostics.cutInRisk ? 'WARN' : 'clear'}</strong></span>
+              </div>
+            )}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1 text-slate-300 border-t border-white/10 pt-1">
+              <span>{hud.fsdVersion === 'v5' ? 'Headway' : 'Brake Lead'}: <strong className="text-amber-300">{hud.fsdDiagnostics.brakingLeadSec.toFixed(2)}s</strong></span>
+              <span>Safe Gap: <strong className="text-amber-300">{hud.fsdDiagnostics.safetyMarginM.toFixed(1)}m</strong></span>
+              <span>Smoothness: <strong className="text-sky-300">{hud.fsdDiagnostics.smoothnessPct}%</strong></span>
+              <span>Corner Pace: <strong className="text-sky-300">{hud.fsdDiagnostics.cornerPacePct}%</strong></span>
+              <span>Wall Gap: <strong className="text-amber-300">{hud.fsdDiagnostics.wallMarginM.toFixed(1)}m</strong></span>
+              <span>Demo: <strong className="text-amber-300">{hud.fsdDiagnostics.demoKm.toFixed(2)}km · {hud.fsdDiagnostics.demoLessons}</strong></span>
+              <span>Profile: <strong className="text-white uppercase">{hud.fsdDiagnostics.profile}</strong></span>
+              <span>Signal: <strong className={
+                hud.fsdDiagnostics.signalState === 'red'
+                  ? 'text-red-400 uppercase'
+                  : hud.fsdDiagnostics.signalState === 'amber'
+                    ? 'text-amber-300 uppercase'
+                    : hud.fsdDiagnostics.signalState === 'green'
+                      ? 'text-emerald-400 uppercase'
+                      : 'text-slate-400'
+              }>{hud.fsdDiagnostics.signalState}</strong></span>
             </div>
             <div className="text-slate-300 border-t border-white/10 pt-1">
               <span className="text-slate-400">Decision:</span>{' '}
@@ -594,9 +710,60 @@ export default function App() {
             )}
           </div>
         )}
+        {hud.fsdLearning.active && !hud.fsd.enabled && (
+          <div className="hud-surface rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-center gap-3 border border-amber-400/45 shadow-[0_8px_28px_rgba(0,0,0,0.45)] text-[11px]">
+            <div className="flex items-center gap-1.5 text-amber-300 font-semibold uppercase tracking-wide shrink-0">
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span>Learning You</span>
+            </div>
+            <div className="h-5 w-px bg-white/15 hidden sm:block" />
+            <div className="flex items-center gap-2 font-mono-num text-[10px] text-slate-300">
+              <span>
+                <strong className="text-white">{hud.fsdLearning.sessionMeters}m</strong> drive
+              </span>
+              <span>·</span>
+              <span>
+                <strong className="text-amber-300">{hud.fsdLearning.sessionLessons}</strong> new
+                <span className="text-slate-400"> ({hud.fsdLearning.lessonsLearned} total)</span>
+              </span>
+              <span>·</span>
+              <span className="hidden md:inline text-slate-400">
+                Smooth {hud.fsdLearning.smoothnessPct}% · Corner {hud.fsdLearning.cornerPacePct}% · Brake {hud.fsdLearning.brakingLeadSec.toFixed(1)}s · Match:{' '}
+                <strong className="text-amber-300 uppercase">{hud.fsdLearning.suggestedProfile}</strong>
+              </span>
+            </div>
+            <div className="h-5 w-px bg-white/15 hidden sm:block" />
+            <span className="text-[10px] font-mono-num text-amber-200/95 max-w-[210px] truncate" title={hud.fsdLearning.lastLesson}>
+              {hud.fsdLearning.lastLesson}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setFsdLearningMode(false, true)}
+                className="px-2.5 py-1 rounded-md bg-sky-400 hover:bg-sky-300 text-slate-950 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                title="Save what FSD 4.0 learned and engage it right now"
+              >
+                Test {hud.fsdVersion === 'v5' ? 'FSD 5' : 'FSD 4'}
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setFsdLearningMode(false, false)}
+                className="px-2 py-1 rounded-md bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                title="Stop Learning Mode and keep driving manually"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
         {hud.fsd.enabled ? (
           <div className={`hud-surface rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-center gap-3 shadow-[0_10px_30px_rgba(0,0,0,0.45)] border ${
-            hud.fsdVersion === 'v4' ? 'border-sky-400/40' : 'border-emerald-400/35'
+            hud.fsdVersion === 'v5'
+              ? 'border-indigo-400/50'
+              : hud.fsdVersion === 'v4'
+                ? 'border-sky-400/40'
+                : 'border-emerald-400/35'
           }`}>
             {/* Left Turn Signal / Lane Change Left (LB / Q) */}
             <button
@@ -699,6 +866,27 @@ export default function App() {
                 </span>
                 <span className="text-slate-500">·</span>
                 <span className="text-slate-200">{hud.fsd.confidencePct}%</span>
+                {(hud.fsdVersion === 'v4' || hud.fsdVersion === 'v5') && hud.fsdDiagnostics && hud.fsdDiagnostics.signalState !== 'none' && (
+                  <span
+                    className={`ml-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider flex items-center gap-1 border ${
+                      hud.fsdDiagnostics.signalState === 'red'
+                        ? 'bg-red-500/20 border-red-400/50 text-red-300'
+                        : hud.fsdDiagnostics.signalState === 'amber'
+                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                          : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                    }`}
+                    title="Upcoming traffic light phase"
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${
+                      hud.fsdDiagnostics.signalState === 'red'
+                        ? 'bg-red-400'
+                        : hud.fsdDiagnostics.signalState === 'amber'
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                    }`} />
+                    {hud.fsdDiagnostics.signalState}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2 text-[10px] font-mono-num text-slate-400 mt-0.5 w-full">
                 <span>{hud.fsd.cleanKm.toFixed(2)} km</span>
@@ -757,20 +945,65 @@ export default function App() {
                 >
                   4.0
                 </button>
-              </div>
-              {hud.fsdVersion === 'v4' && (
                 <button
                   type="button"
-                  onClick={() => setFsdDiagOpen((v) => !v)}
-                  className={`px-2 py-1.5 rounded-md text-[10px] font-mono-num font-semibold cursor-pointer shrink-0 border ${
-                    fsdDiagOpen
-                      ? 'bg-sky-500/25 border-sky-400/60 text-sky-200'
-                      : 'bg-white/10 border-white/10 text-slate-300 hover:text-white'
+                  onClick={() => engineRef.current?.setFsdVersion('v5')}
+                  className={`px-1.5 py-1 rounded text-[10px] font-mono-num font-semibold cursor-pointer ${
+                    hud.fsdVersion === 'v5'
+                      ? 'bg-indigo-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
                   }`}
-                  title="Toggle FSD 4.0 diagnostics panel"
+                  title="FSD 5.0 — QUINTIC SPLINE & IDM"
                 >
-                  Diag
+                  5.0
                 </button>
+              </div>
+              {(hud.fsdVersion === 'v4' || hud.fsdVersion === 'v5') && (
+                <>
+                  <div
+                    className="flex items-center rounded-md bg-white/5 border border-white/10 p-0.5"
+                    title="Driving style profile"
+                  >
+                    {(['chill', 'standard', 'hurry'] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => engineRef.current?.setFsdProfile(p)}
+                        className={`px-1.5 py-1 rounded text-[10px] font-mono-num font-semibold cursor-pointer capitalize ${
+                          hud.fsdProfile === p
+                            ? p === 'chill'
+                              ? 'bg-teal-400 text-slate-950'
+                              : p === 'hurry'
+                                ? 'bg-amber-400 text-slate-950'
+                                : 'bg-sky-400 text-slate-950'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {p === 'standard' ? 'Std' : p}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.setFsdLearningMode(true)}
+                    className="px-2 py-1.5 rounded-md text-[10px] font-mono-num font-semibold cursor-pointer shrink-0 border bg-amber-500/15 border-amber-400/40 text-amber-200 hover:bg-amber-500/25"
+                    title="Take over driving so FSD 4.0 learns from you"
+                  >
+                    Learn
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFsdDiagOpen((v) => !v)}
+                    className={`px-2 py-1.5 rounded-md text-[10px] font-mono-num font-semibold cursor-pointer shrink-0 border ${
+                      fsdDiagOpen
+                        ? 'bg-sky-500/25 border-sky-400/60 text-sky-200'
+                        : 'bg-white/10 border-white/10 text-slate-300 hover:text-white'
+                    }`}
+                    title="Toggle FSD 4.0 diagnostics panel"
+                  >
+                    Diag
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -1004,6 +1237,13 @@ export default function App() {
           </>
         )}
       </div>
+
+      {visionLabOpen && (
+        <RealWorldLab
+          initialProfile={hud.fsdProfile}
+          onClose={() => setVisionLabOpen(false)}
+        />
+      )}
     </div>
   );
 }

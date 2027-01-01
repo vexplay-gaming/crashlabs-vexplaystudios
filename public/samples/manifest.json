@@ -1,0 +1,164 @@
+{
+  "clips": [
+    {
+      "id": "comma2k19_example1",
+      "title": "Highway 280 \u00b7 Example 1",
+      "dataset": "comma2k19",
+      "videoUrl": "/samples/comma2k19_example1.mp4",
+      "telemetryUrl": "/samples/comma2k19_example1.json",
+      "durationSec": 60,
+      "speedRange": "29\u201371 km/h",
+      "hasSteering": true,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 58,
+        "horizonY": 0.49
+      },
+      "tag": "Speed + Steer"
+    },
+    {
+      "id": "comma2k19_seg0",
+      "title": "Highway 280 \u00b7 Seg 0",
+      "dataset": "comma2k19",
+      "videoUrl": "/samples/comma2k19_seg0.mp4",
+      "telemetryUrl": null,
+      "durationSec": 60,
+      "speedRange": "Manual speed",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 58,
+        "horizonY": 0.49
+      },
+      "tag": "Raw Road Cam"
+    },
+    {
+      "id": "sc_000",
+      "title": "Highway Decel",
+      "dataset": "comma.ai",
+      "videoUrl": "/samples/sc_000.mp4",
+      "telemetryUrl": "/samples/sc_000.json",
+      "durationSec": 30,
+      "speedRange": "56\u2013101 km/h",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 56,
+        "horizonY": 0.48
+      },
+      "tag": "Speed Log"
+    },
+    {
+      "id": "sc_120",
+      "title": "Fast Freeway Cruise",
+      "dataset": "comma.ai",
+      "videoUrl": "/samples/sc_120.mp4",
+      "telemetryUrl": "/samples/sc_120.json",
+      "durationSec": 30,
+      "speedRange": "78\u201393 km/h",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 56,
+        "horizonY": 0.48
+      },
+      "tag": "Speed Log"
+    },
+    {
+      "id": "sc_270",
+      "title": "Braking Event",
+      "dataset": "comma.ai",
+      "videoUrl": "/samples/sc_270.mp4",
+      "telemetryUrl": "/samples/sc_270.json",
+      "durationSec": 30,
+      "speedRange": "47\u201388 km/h",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 56,
+        "horizonY": 0.48
+      },
+      "tag": "Speed Log"
+    },
+    {
+      "id": "sc_360",
+      "title": "Freeway Merge",
+      "dataset": "comma.ai",
+      "videoUrl": "/samples/sc_360.mp4",
+      "telemetryUrl": "/samples/sc_360.json",
+      "durationSec": 30,
+      "speedRange": "65\u201389 km/h",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 56,
+        "horizonY": 0.48
+      },
+      "tag": "Speed Log"
+    },
+    {
+      "id": "sc_420",
+      "title": "Exit Ramp Slowdown",
+      "dataset": "comma.ai",
+      "videoUrl": "/samples/sc_420.mp4",
+      "telemetryUrl": "/samples/sc_420.json",
+      "durationSec": 30,
+      "speedRange": "33\u201382 km/h",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 56,
+        "horizonY": 0.48
+      },
+      "tag": "Speed Log"
+    },
+    {
+      "id": "sc_450",
+      "title": "Stop & Go Traffic",
+      "dataset": "comma.ai",
+      "videoUrl": "/samples/sc_450.mp4",
+      "telemetryUrl": "/samples/sc_450.json",
+      "durationSec": 30,
+      "speedRange": "0\u201343 km/h",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 56,
+        "horizonY": 0.48
+      },
+      "tag": "Speed Log"
+    },
+    {
+      "id": "sc_720",
+      "title": "City Traffic Pulse",
+      "dataset": "comma.ai",
+      "videoUrl": "/samples/sc_720.mp4",
+      "telemetryUrl": "/samples/sc_720.json",
+      "durationSec": 30,
+      "speedRange": "0\u201352 km/h",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 56,
+        "horizonY": 0.48
+      },
+      "tag": "Speed Log"
+    },
+    {
+      "id": "sc_870",
+      "title": "Arterial Stop & Go",
+      "dataset": "comma.ai",
+      "videoUrl": "/samples/sc_870.mp4",
+      "telemetryUrl": "/samples/sc_870.json",
+      "durationSec": 30,
+      "speedRange": "1\u201352 km/h",
+      "hasSteering": false,
+      "camera": {
+        "cameraHeightM": 1.22,
+        "fovDeg": 56,
+        "horizonY": 0.48
+      },
+      "tag": "Speed Log"
+    }
+  ]
+}

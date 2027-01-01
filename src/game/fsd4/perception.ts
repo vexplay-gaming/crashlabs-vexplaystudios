@@ -85,6 +85,8 @@ export class Fsd4Perception {
     nearRampMerge: false,
     nearRampCenterX: 0,
     nearRampHalfW: 4.3,
+    rampTargetX: 0,
+    onRampTransition: false,
   };
 
   public readonly trafficPool: TrackedTraffic[] = [];
@@ -488,6 +490,8 @@ export class Fsd4Perception {
     r.nearRampMerge = false;
     r.nearRampCenterX = 0;
     r.nearRampHalfW = 4.3;
+    r.rampTargetX = e.x;
+    r.onRampTransition = false;
 
     if (r.isMotorway) {
       const south = e.x < -0.5;
@@ -497,29 +501,44 @@ export class Fsd4Perception {
       r.onAccessRoad = onAccess;
 
       // Check real motorway ramp definitions from world.ts
+      let activeRampRef: (typeof MOTORWAY_RAMPS)[number] | null = null;
       for (let i = 0; i < MOTORWAY_RAMPS.length; i++) {
         const ramp = MOTORWAY_RAMPS[i];
         const sideMatches = (ramp.side === 1 && !south) || (ramp.side === -1 && south);
         if (!sideMatches) continue;
         if (e.z >= ramp.zStart - 22 && e.z <= ramp.zEnd + 22) {
           const rcx = getMotorwayRampCenterX(ramp, e.z);
-          if (Math.abs(e.x - rcx) <= ramp.halfWidth + 2.2) {
+          if (Math.abs(e.x - rcx) <= ramp.halfWidth + 2.8 && ax > 13.5 && ax < MOTORWAY_ACCESS_X + 2.0) {
             r.activeRampId = ramp.id;
             r.activeRampKind = ramp.kind;
             r.nearRampCenterX = rcx;
             r.nearRampHalfW = ramp.halfWidth;
+            r.rampTargetX = rcx;
+            r.onRampTransition = true;
+            activeRampRef = ramp;
           } else if (ax >= 10 && ax <= 20 && e.z >= ramp.railGapStart - 16 && e.z <= ramp.railGapEnd + 16) {
             r.nearRampMerge = true;
             r.activeRampId = ramp.id;
             r.activeRampKind = ramp.kind;
             r.nearRampCenterX = rcx;
             r.nearRampHalfW = ramp.halfWidth;
+            r.rampTargetX = rcx;
+            activeRampRef = ramp;
           }
           break;
         }
       }
 
-      if (onAccess) {
+      if (r.onRampTransition && activeRampRef) {
+        r.zone = 'ramp';
+        // Dynamically encompass the actual ramp curve so FSD can smoothly exit/merge!
+        const rLo = r.nearRampCenterX - activeRampRef.halfWidth + 0.5;
+        const rHi = r.nearRampCenterX + activeRampRef.halfWidth - 0.5;
+        r.roadMinX = Math.min(rLo, onAccess ? (south ? -MOTORWAY_ACCESS_X - 4.0 : MOTORWAY_ACCESS_X - 4.0) : (south ? -15.8 : 1.8));
+        r.roadMaxX = Math.max(rHi, onAccess ? (south ? -MOTORWAY_ACCESS_X + 4.0 : MOTORWAY_ACCESS_X + 4.0) : (south ? -1.8 : 15.8));
+        r.laneCenters = [r.nearRampCenterX];
+        r.speedLimitKmh = 65;
+      } else if (onAccess) {
         r.zone = south ? 'access-west' : 'access-east';
         const minAcc = MOTORWAY_ACCESS_X - MOTORWAY_ACCESS_HALF_W + 0.6;
         const maxAcc = MOTORWAY_ACCESS_X + MOTORWAY_ACCESS_HALF_W - 0.6;
@@ -530,15 +549,20 @@ export class Fsd4Perception {
           : [MOTORWAY_ACCESS_X - 1.9, MOTORWAY_ACCESS_X + 1.9];
         r.speedLimitKmh = 65;
       } else {
-        r.zone = r.activeRampId && !r.nearRampMerge
-          ? 'ramp'
-          : south
-            ? 'main-south'
-            : 'main-north';
+        r.zone = south ? 'main-south' : 'main-north';
         r.roadMinX = south ? -15.8 : 1.8;
         r.roadMaxX = south ? -1.8 : 15.8;
         r.laneCenters = south ? MOTORWAY_LANES_SOUTH : MOTORWAY_LANES_NORTH;
         r.speedLimitKmh = 110;
+      }
+
+      // If near a motorway ramp gap while on the outer lane, widen that edge slightly so exits aren't blocked by roadMinX/roadMaxX
+      if (!r.onRampTransition && activeRampRef && e.z >= activeRampRef.railGapStart && e.z <= activeRampRef.railGapEnd) {
+        if (activeRampRef.side === 1) {
+          r.roadMaxX = Math.max(r.roadMaxX, r.nearRampCenterX + activeRampRef.halfWidth - 0.5);
+        } else {
+          r.roadMinX = Math.min(r.roadMinX, r.nearRampCenterX - activeRampRef.halfWidth + 0.5);
+        }
       }
 
       let bestIdx = 0;

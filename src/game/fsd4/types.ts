@@ -187,6 +187,8 @@ export interface RoadState {
   nearRampMerge: boolean;
   nearRampCenterX: number;
   nearRampHalfW: number;
+  rampTargetX: number;
+  onRampTransition: boolean;
 }
 
 export type OvertakeState = 'none' | 'evaluating' | 'passing-left' | 'passing-right' | 'returning';
@@ -200,8 +202,14 @@ export interface NavigationPlan {
   routeIdx: number;
   intersectionCaution: number; // 0..1 (merge/ramp or crossing-conflict zone)
   recommendedMaxSpeedFactor: number; // 0.55..1.0
-  routeMode: 'arena-loop' | 'motorway-corridor' | 'ramp-yield';
+  routeMode: 'arena-loop' | 'motorway-corridor' | 'ramp-yield' | 'satnav-route' | 'satnav-ramp';
   laneReason: string;
+  navActive: boolean;
+  navArrived: boolean;
+  navDistanceM: number;
+  navTargetSpeedCapMs: number;
+  isFollowingRamp: boolean;
+  laneChangeActive: boolean;
 }
 
 export interface ThreatSummary {
@@ -250,6 +258,8 @@ export interface DecisionOutput {
   confidencePct: number;
   reason: string;
   stuckDetected: boolean;
+  autoSignal: 'off' | 'left' | 'right';
+  signalState: 'none' | 'green' | 'amber' | 'red';
 }
 
 export interface HazardCell4 {
@@ -274,6 +284,13 @@ export interface Fsd4MemoryData {
   surfaceGripTrust: Record<SurfaceType, number>;
   roleCaution: Record<string, number>;
   hazards: Record<string, HazardCell4>;
+  humanDemo?: {
+    totalMeters: number;
+    lessons: number;
+    smoothnessPct?: number;
+    cornerPacePct?: number;
+    lastLesson: string;
+  };
   lastLesson: string;
 }
 

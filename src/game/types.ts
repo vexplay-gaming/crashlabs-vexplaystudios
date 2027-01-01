@@ -407,7 +407,8 @@ export interface SurfaceInfo {
 }
 
 export type FsdIntent = 'off' | 'cruising' | 'lane-change' | 'braking' | 'evading' | 'reversing' | 'stopped';
-export type FsdVersion = 'v3' | 'v4';
+export type FsdVersion = 'v3' | 'v4' | 'v5';
+export type FsdProfile = 'chill' | 'standard' | 'hurry';
 export type TurnSignal = 'off' | 'left' | 'right';
 
 export interface FsdDecisionLogEntry {
@@ -442,8 +443,74 @@ export interface FsdDiagnosticsSnapshot {
   reverseGuardActive: boolean;
   wrapEventsDetected: number;
   hazardMemoryCount: number;
+  safetyMarginM: number;
+  wallMarginM: number;
+  brakingLeadSec: number;
+  dodgeAggression: number;
+  demoKm: number;
+  demoLessons: number;
+  profile: FsdProfile;
+  signalState: 'none' | 'green' | 'amber' | 'red';
+  smoothnessPct: number;
+  cornerPacePct: number;
+  plannerMode?: string;
+  cutInRisk?: boolean;
+  idmAccelMs2?: number;
+  latGBudget?: number;
+  candidatesEvaluated?: number;
+  selectedOffsetM?: number;
   decisionLogs: FsdDecisionLogEntry[];
   riskLogs: FsdRiskLogEntry[];
+}
+
+export interface FsdLearningHudState {
+  active: boolean;
+  demoKm: number;
+  sessionMeters: number;
+  lessonsLearned: number;
+  sessionLessons: number;
+  brakingLeadSec: number;
+  safetyMarginM: number;
+  wallMarginM: number;
+  dodgeAggression: number;
+  pacePct: number;
+  smoothnessPct: number;
+  cornerPacePct: number;
+  suggestedProfile: FsdProfile;
+  lastLesson: string;
+}
+
+export type NavManeuver =
+  | 'none'
+  | 'straight'
+  | 'slight-left'
+  | 'left'
+  | 'slight-right'
+  | 'right'
+  | 'uturn'
+  | 'exit-right'
+  | 'exit-left'
+  | 'merge'
+  | 'arrived';
+
+export interface NavSnapshot {
+  active: boolean;
+  currentRoad: string;
+  zoneDetail: string;
+  heading: string;
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  destinationId: string | null;
+  destinationName: string;
+  distanceM: number;
+  etaSec: number;
+  maneuver: NavManeuver;
+  instruction: string;
+  nextRoad: string;
+  targetX: number;
+  targetZ: number;
+  arrived: boolean;
 }
 
 export interface FsdHudState {
@@ -514,7 +581,10 @@ export interface HudSnapshot {
   lowPowerMode: boolean;
   fsd: FsdHudState;
   fsdVersion: FsdVersion;
+  fsdProfile: FsdProfile;
   fsdDiagnostics: FsdDiagnosticsSnapshot | null;
+  fsdLearning: FsdLearningHudState;
+  nav: NavSnapshot;
 }
 
 export interface ControlInput {

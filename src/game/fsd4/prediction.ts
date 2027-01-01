@@ -14,15 +14,15 @@ import {
   type TrackedTraffic,
 } from './types';
 
-// 21-angle steering fan refined via parabolic interpolation for continuous angle output
+// 23-angle steering fan with fine near-zero steps, refined via parabolic interpolation
 const CANDIDATE_STEERS = [
-  -0.92, -0.74, -0.58, -0.44, -0.34, -0.26, -0.19, -0.13, -0.08, -0.04,
+  -0.92, -0.74, -0.58, -0.44, -0.34, -0.26, -0.19, -0.13, -0.08, -0.04, -0.02,
   0,
-  0.04, 0.08, 0.13, 0.19, 0.26, 0.34, 0.44, 0.58, 0.74, 0.92,
+  0.02, 0.04, 0.08, 0.13, 0.19, 0.26, 0.34, 0.44, 0.58, 0.74, 0.92,
 ];
 
 const PATH_SEGMENTS = 14;
-const MAX_TRAFFIC_CHECK_DIST = 82;
+const MAX_TRAFFIC_CHECK_DIST = 98;
 
 /**
  * Prediction subsystem:
@@ -166,9 +166,9 @@ export class Fsd4Prediction {
       const gapDist = Math.max(0, dist - lenSum - safetyMargin * 0.35);
       const ttc = closingSpeed > 0.1 ? gapDist / closingSpeed : Infinity;
 
-      const inFwdBand = o.fwdProj > (isMw ? 0 : -lenSum * 0.6) && Math.abs(o.latProj) < (isMw ? laneGap + 0.45 : laneGap + 1.05);
+      const inFwdBand = o.fwdProj > (isMw ? 0 : -lenSum * 0.6) && Math.abs(o.latProj) < (isMw ? safeSumW + 0.72 : laneGap + 1.05);
       const crossingConflict = closestTime > 0.05 && closestDist < dynamicBuf && (Math.abs(o.latProj) > safeSumW * 0.4 || o.oppositeDirection);
-      const immediate = o.fwdProj > -lenSum * 0.25 && Math.abs(o.latProj) < safeSumW + 0.72 && dist < lenSum + safetyMargin * 0.5;
+      const immediate = o.fwdProj > -lenSum * 0.25 && Math.abs(o.latProj) < safeSumW + 0.78 && dist < lenSum + safetyMargin * 0.55;
 
       if (inFwdBand && gapDist < th.leadGapM) {
         th.leadGapM = gapDist;
@@ -256,8 +256,11 @@ export class Fsd4Prediction {
       let hitHazard = false;
 
       const dSteer = candSteer - prevSteer;
-      cost += dSteer * dSteer * (isMw ? 44 : 24) + Math.abs(dSteer) * (isMw ? 6 : 4);
-      cost += candSteer * candSteer * (isMw ? 2.8 : 1.35);
+      const steerDrag = nav.laneChangeActive || nav.isFollowingRamp ? (isMw ? 30 : 24) : (isMw ? 48 : 34);
+      cost += dSteer * dSteer * steerDrag + Math.abs(dSteer) * (nav.laneChangeActive ? 3.2 : 5.4);
+      cost += candSteer * candSteer * (nav.isFollowingRamp ? 1.2 : isMw ? 4.8 : 2.2);
+
+      const goalPull = nav.isFollowingRamp ? 16 : nav.laneChangeActive ? 13 : 9.0;
 
       for (let s = 1; s <= PATH_SEGMENTS; s++) {
         const t = s * stepDt;
@@ -272,14 +275,18 @@ export class Fsd4Prediction {
 
         if (isMw) {
           const halfW = ego.width * 0.5;
-          if (px - halfW < road.roadMinX) {
-            cost += (road.roadMinX - (px - halfW)) * 250 * wTime + 140;
-            minClear = Math.min(minClear, px - halfW - road.roadMinX);
-          } else if (px + halfW > road.roadMaxX) {
-            cost += (px + halfW - road.roadMaxX) * 250 * wTime + 140;
-            minClear = Math.min(minClear, road.roadMaxX - (px + halfW));
+          if (!nav.isFollowingRamp) {
+            if (px - halfW < road.roadMinX) {
+              cost += (road.roadMinX - (px - halfW)) * 280 * wTime + 150;
+              minClear = Math.min(minClear, px - halfW - road.roadMinX);
+            } else if (px + halfW > road.roadMaxX) {
+              cost += (px + halfW - road.roadMaxX) * 280 * wTime + 150;
+              minClear = Math.min(minClear, road.roadMaxX - (px + halfW));
+            }
           }
-          cost += Math.abs(px - nav.goalX) * (1.3 * wTime);
+          // Strong lane-center tracking prevents straddling and executes crisp lane changes
+          const errX = Math.abs(px - nav.goalX);
+          cost += errX * (goalPull * 0.35 * wTime) + (errX * errX) * (goalPull * 0.12 * wTime);
         } else {
           const edgeDist = ARENA_HALF - 8 - Math.max(Math.abs(px), Math.abs(pz));
           if (edgeDist < wallPad * 2.2) {
@@ -365,13 +372,14 @@ export class Fsd4Prediction {
       const endX = this.arcXs[PATH_SEGMENTS];
       const endZ = this.arcZs[PATH_SEGMENTS];
       if (isMw) {
-        const endYawErr = Math.abs(wrapAngle(ego.yaw + yawRatePred * horizonTime - mwBaseHeading));
-        cost += endYawErr * 9.0 + Math.abs(endX - nav.goalX) * 2.0;
+        const endYawErr = Math.abs(wrapAngle(ego.yaw + yawRatePred * horizonTime - (nav.isFollowingRamp ? Math.atan2(-(nav.goalX - ego.x), -(nav.goalZ - ego.z)) : mwBaseHeading)));
+        const endErrX = Math.abs(endX - nav.goalX);
+        cost += endYawErr * (nav.isFollowingRamp ? 28 : 20) + endErrX * goalPull + endErrX * endErrX * (goalPull * 0.16);
       } else {
-        cost += Math.hypot(nav.goalX - endX, nav.goalZ - endZ) * 0.92;
+        cost += Math.hypot(nav.goalX - endX, nav.goalZ - endZ) * (nav.navActive ? 1.85 : 1.05);
         const desiredHeading = Math.atan2(-(nav.goalX - ego.x), -(nav.goalZ - ego.z));
         const endHeading = ego.yaw + yawRatePred * horizonTime;
-        cost += Math.abs(wrapAngle(desiredHeading - endHeading)) * 12;
+        cost += Math.abs(wrapAngle(desiredHeading - endHeading)) * (nav.navActive ? 22 : 14);
       }
 
       this.candScores[ci] = cost;
