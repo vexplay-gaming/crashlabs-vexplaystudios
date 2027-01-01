@@ -58,6 +58,7 @@ function defaultMemory(): Fsd5MemoryData {
       desert: 0.88,
       grid: 0.86,
       motorway: 0.94,
+      gauntlet: 0.84,
     },
     surfaceGripTrust: {
       tarmac: 1.0,

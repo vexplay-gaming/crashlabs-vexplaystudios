@@ -50,6 +50,12 @@ export const NAV_DESTINATIONS: Record<MapId, readonly NavDestination[]> = {
     { id: 'mw_south_thru', name: 'M1 South Thru', shortName: 'M1 South', x: MOTORWAY_LANES_SOUTH[1], z: 260, category: 'road', arrivalRadius: 22 },
     { id: 'mw_west_merge', name: 'West Merge Ramp', shortName: 'W Merge', x: -24, z: -158, category: 'ramp', arrivalRadius: 16 },
   ],
+  gauntlet: [
+    { id: 'g_ice_chicane', name: 'Ice Chicane', shortName: 'Ice Chicane', x: 0, z: -90, category: 'hazard', arrivalRadius: 16 },
+    { id: 'g_blind_merge', name: 'Blind Merge', shortName: 'Blind Merge', x: 18, z: -150, category: 'ramp', arrivalRadius: 16 },
+    { id: 'g_brake_alley', name: 'Brake-Check Alley', shortName: 'Brake Alley', x: 0, z: 90, category: 'hazard', arrivalRadius: 16 },
+    { id: 'g_pinch_zone', name: 'Construction Pinch', shortName: 'Pinch Zone', x: -16, z: 160, category: 'hazard', arrivalRadius: 16 },
+  ],
 };
 
 export interface RoadLabelPoint {

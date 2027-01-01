@@ -21,7 +21,7 @@ export const VEHICLE_ORDER: VehicleType[] = [
 
 export type CameraMode = 'chase' | 'orbit' | 'hood' | 'interior' | 'bumper' | 'impact';
 export type TrafficMode = 'parked' | 'pileup' | 'headon' | 'traffic' | 'pursuit' | 'mayhem';
-export type MapId = 'desert' | 'grid' | 'motorway';
+export type MapId = 'desert' | 'grid' | 'motorway' | 'gauntlet';
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type EngineSoundType = 'i4' | 'turbo' | 'v6' | 'v8' | 'diesel';
 

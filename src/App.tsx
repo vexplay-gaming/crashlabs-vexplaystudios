@@ -1125,6 +1125,7 @@ export default function App() {
                     { id: 'desert', label: 'Desert' },
                     { id: 'grid', label: 'Grid Lab' },
                     { id: 'motorway', label: 'Motorway' },
+                    { id: 'gauntlet', label: 'Gauntlet' },
                   ] as Array<{ id: MapId; label: string }>).map((m) => (
                     <button
                       key={m.id}

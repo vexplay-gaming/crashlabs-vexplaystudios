@@ -275,7 +275,19 @@ export function querySurfaceInfo(x: number, z: number, mapId: MapId = activeMap)
         rollingDrag = 0.008;
       }
     }
-  } else if (mapId === 'motorway') {
+  } else if (mapId === 'motorway' || mapId === 'gauntlet') {
+    if (mapId === 'gauntlet' && Math.abs(z + 90) < 35 && Math.abs(x) < 12) {
+      surface = 'ice';
+      friction = 0.34;
+      rollingDrag = 0.008;
+      return { surface, friction, rollingDrag };
+    }
+    if (mapId === 'gauntlet' && Math.abs(z - 90) < 30 && Math.abs(x) < 12) {
+      surface = 'wet';
+      friction = 0.65;
+      rollingDrag = 0.012;
+      return { surface, friction, rollingDrag };
+    }
     const ax = Math.abs(x);
     if (ax <= 14.8) {
       surface = 'tarmac';
@@ -570,7 +582,7 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
   };
 
   // ===== Dedicated High-Speed 6-Lane Motorway Map =====
-  if (mapId === 'motorway') {
+  if (mapId === 'motorway' || mapId === 'gauntlet') {
     const grassMat = track(
       new THREE.MeshStandardMaterial({
         color: 0x4c683d,
