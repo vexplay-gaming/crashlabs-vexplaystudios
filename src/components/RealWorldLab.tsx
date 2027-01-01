@@ -565,8 +565,8 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
       );
       planDataRef.current = plan;
 
-      // Online imitation learning from 2k19 video telemetry
-      if (!v.paused && learn2k19EnabledRef.current && gpsSamplesRef.current.length > 0) {
+      // Online imitation learning from 2k19 video
+      if (!v.paused && learn2k19EnabledRef.current) {
         const clipId = selectedClipId ?? 'custom_2k19';
         const updated = learnFrom2k19Frame(learnedParamsRef.current, {
           clipId,
@@ -579,7 +579,7 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
         });
         if (updated !== learnedParamsRef.current) {
           learnedParamsRef.current = updated;
-          if (now - lastLearnSaveMsRef.current > 1500) {
+          if (now - lastLearnSaveMsRef.current > 500) {
             lastLearnSaveMsRef.current = now;
             saveLearned2k19Params(updated);
             setLearnedParams(updated);
