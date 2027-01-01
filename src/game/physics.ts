@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CrashAudioEngine } from './audio';
 import { CarVisual, createCarVisual } from './carMesh';
+import { createSkySystem, SkySystem } from './sky';
 import { createProceduralTextures, ProceduralTextures } from './textures';
 import {
   CameraMode,
@@ -19,11 +19,21 @@ import {
   VehicleType,
 } from './types';
 import { CrashVfxSystem } from './vfx';
-import { buildProvingGround, querySurfaceInfo, setActiveWorldMap, WorldData, WORLD_BOUND } from './world';
+import {
+  buildProvingGround,
+  MOTORWAY_LANES_NORTH,
+  MOTORWAY_LANES_SOUTH,
+  MOTORWAY_WRAP_Z,
+  querySurfaceInfo,
+  setActiveWorldMap,
+  WorldData,
+  WORLD_BOUND,
+} from './world';
 
 const GRAVITY = 9.81;
 
 interface GamepadRumbleActuator {
+  effects?: string[];
   playEffect?: (
     type: string,
     params: {
@@ -31,6 +41,8 @@ interface GamepadRumbleActuator {
       duration: number;
       weakMagnitude?: number;
       strongMagnitude?: number;
+      leftTrigger?: number;
+      rightTrigger?: number;
     }
   ) => Promise<string> | string;
   pulse?: (value: number, duration: number) => Promise<boolean> | boolean;
@@ -104,6 +116,13 @@ interface VehicleBody {
   prevThrottle: number;
   damage: DamageZones;
   trafficWaypoint: number;
+  aiRole: 'swerver' | 'brakechecker' | 'rammer' | 'wrongway' | 'weaver' | 'blocker' | 'cutoff' | 'tailgater';
+  aiTargetLaneX: number;
+  aiTimer: number;
+  aiDesiredSpeed: number;
+  aiBrakeCheckActive: boolean;
+  aiSwerveDir: number;
+  aiOncomingSide: boolean;
 }
 
 interface DynamicProp {
@@ -123,24 +142,52 @@ interface DynamicProp {
   mass: number;
 }
 
-function detectSoftwareGl(): boolean {
+function detectGpuProfile(): { isSoftwareGl: boolean; isLowPower: boolean } {
+  let isSoftwareGl = false;
+  let lowGpu = false;
   try {
     const c = document.createElement('canvas');
     const gl = c.getContext('webgl2') || c.getContext('webgl');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    if (!ext) return false;
-    const info = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
-    return /swiftshader|llvmpipe|software/i.test(info);
+    if (!gl) {
+      isSoftwareGl = true;
+      lowGpu = true;
+    } else {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) {
+        const info = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+        isSoftwareGl = /swiftshader|llvmpipe|software/i.test(info);
+        lowGpu = isSoftwareGl || /intel.*(uhd|hd graphics|iris|celeron|pentium)|mali|adreno|powervr|videocore|mesa/i.test(info);
+      }
+      const loseExt = gl.getExtension('WEBGL_lose_context');
+      if (loseExt) loseExt.loseContext();
+    }
   } catch {
-    return false;
+    // ignore probe errors
   }
+
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem('crashlab_perf_mode');
+  } catch {
+    // ignore
+  }
+  if (saved === 'fast') return { isSoftwareGl, isLowPower: true };
+  if (saved === 'high') return { isSoftwareGl, isLowPower: false };
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isChromeOs = /\bCrOS\b/i.test(ua);
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 8 : 8;
+  const mem = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory || 8 : 8;
+  const isLowPower = isSoftwareGl || isChromeOs || lowGpu || cores <= 4 || mem <= 4;
+  return { isSoftwareGl, isLowPower };
 }
 
 export class CrashLabEngine {
   private container: HTMLElement;
   private onHudUpdate: (hud: HudSnapshot) => void;
   private isSoftwareGl: boolean;
+  private lowPowerMode: boolean;
+  private lastFixedDt = 1 / 60;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -150,6 +197,10 @@ export class CrashLabEngine {
   private fillLight: THREE.DirectionalLight;
 
   private textures: ProceduralTextures;
+  private sky: SkySystem;
+  private pmremGenerator: THREE.PMREMGenerator;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private startElapsed = performance.now();
   private world: WorldData;
   private vfx: CrashVfxSystem;
   private audio: CrashAudioEngine;
@@ -210,7 +261,26 @@ export class CrashLabEngine {
   private gamepadInput: ControlInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
   private prevGpButtons: boolean[] = [];
   private lastScrapeRumbleAt = 0;
-  private lastSurfaceRumbleAt = 0;
+  private lastLightImpactAudioAt = 0;
+  private lastLightHudAt = 0;
+  private lastPropScratchAt = 0;
+  // Unified physics-driven haptic mixer state (zero allocations)
+  private hapticImpStrong = 0;
+  private hapticImpWeak = 0;
+  private hapticPulseStrong = 0;
+  private hapticPulseWeak = 0;
+  private hapticEchoTimer = 0;
+  private hapticEchoStrong = 0;
+  private hapticEchoWeak = 0;
+  private hapticLastPushAt = 0;
+  private hapticLastStrong = 0;
+  private hapticLastWeak = 0;
+  private hapticLastLt = 0;
+  private hapticLastRt = 0;
+  private hapticTriggerSupported: boolean | null = null;
+  private hapticPrevWheelComp = [0, 0, 0, 0];
+  private hapticLastJointIdx = 0;
+  private hapticForcePush = false;
 
   private frameId = 0;
   private lastTime = 0;
@@ -226,11 +296,22 @@ export class CrashLabEngine {
   private _v4 = new THREE.Vector3();
   private _q1 = new THREE.Quaternion();
   private _axis = new THREE.Vector3(0, 1, 0);
+  private _sat = { overlap: 0, nx: 0, nz: 0, hitWx: 0, hitWz: 0 };
+  private _satDots = [0, 0, 0, 0];
+  private _satCxs = [0, 0, 0, 0];
+  private _satCzs = [0, 0, 0, 0];
+  private _satAxesX = [0, 0, 0, 0];
+  private _satAxesZ = [0, 0, 0, 0];
+  private _satAxesRefA = [true, true, false, false];
+  private _mwAvoid = { x: 0, speed: 0, slamBrake: false, steerBias: 0 };
 
   constructor(container: HTMLElement, onHudUpdate: (hud: HudSnapshot) => void) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
-    this.isSoftwareGl = detectSoftwareGl();
+    const gpuProfile = detectGpuProfile();
+    this.isSoftwareGl = gpuProfile.isSoftwareGl;
+    this.lowPowerMode = gpuProfile.isLowPower;
+    this.lastFixedDt = this.lowPowerMode ? 1 / 60 : 1 / 90;
 
     try {
       const saved = Number(localStorage.getItem('crashlab_best_g') || '0');
@@ -249,47 +330,52 @@ export class CrashLabEngine {
     this.camera.position.copy(this.camPos);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !this.lowPowerMode,
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl || this.lowPowerMode ? 1 : Math.min(window.devicePixelRatio || 1, 1.5)
+    );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const useShadows = !this.isSoftwareGl && !this.lowPowerMode;
+    this.renderer.shadowMap.enabled = useShadows;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    pmremGenerator.compileEquirectangularShader();
-    this.scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmremGenerator.dispose();
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+
+    this.sky = createSkySystem();
+    this.scene.add(this.sky.mesh);
 
     this.hemiLight = new THREE.HemisphereLight(0xcce2f5, 0xa89275, 0.92);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.35);
-    this.sunLight.position.set(60, 72, 48);
-    this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.45);
+    this.sunLight.position.set(56, 72, 44);
+    this.sunLight.castShadow = useShadows;
+    this.sunLight.shadow.mapSize.width = 1024;
+    this.sunLight.shadow.mapSize.height = 1024;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 260;
-    const d = 88;
+    this.sunLight.shadow.camera.far = 180;
+    const d = 36;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.03;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.fillLight = new THREE.DirectionalLight(0x88b0d4, 0.45);
+    this.fillLight = new THREE.DirectionalLight(0x88b0d4, 0.50);
     this.fillLight.position.set(-45, 25, -40);
     this.scene.add(this.fillLight);
 
-    this.textures = createProceduralTextures(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
+    const maxAniso = this.lowPowerMode ? 2 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.textures = createProceduralTextures(maxAniso);
     this.world = buildProvingGround(this.textures, this.mapId);
     this.scene.add(this.world.group);
 
@@ -330,7 +416,7 @@ export class CrashLabEngine {
     const spec = VEHICLE_SPECS[type];
     const visual = createCarVisual(spec, this.textures, overrideColor);
     visual.setShowBeams(this.showBeams);
-    visual.setNightLights(this.timeOfDay === 'night');
+    visual.setNightLights(this.timeOfDay === 'night' && isPlayer);
     const gy = querySurfaceInfo(x, z, this.mapId).height;
     visual.root.position.set(x, gy + spec.cgHeight, z);
     visual.root.rotation.y = yaw;
@@ -380,6 +466,13 @@ export class CrashLabEngine {
       prevThrottle: 0,
       damage: this.emptyDamage(),
       trafficWaypoint: 0,
+      aiRole: 'swerver',
+      aiTargetLaneX: x,
+      aiTimer: 1 + Math.random() * 2,
+      aiDesiredSpeed: 32 + Math.random() * 14,
+      aiBrakeCheckActive: false,
+      aiSwerveDir: Math.random() < 0.5 ? -1 : 1,
+      aiOncomingSide: x < 0,
     };
   }
 
@@ -391,13 +484,14 @@ export class CrashLabEngine {
     this.vehicles = [];
     this.trafficVehicles = [];
 
+    const isMw = this.mapId === 'motorway';
     const pSpec = VEHICLE_SPECS[this.currentVehicleType];
     this.playerVehicle = this.createVehicleBody(
       'player',
       this.currentVehicleType,
       true,
-      0,
-      this.currentVehicleType === 'bus' ? 56 : 48,
+      isMw ? MOTORWAY_LANES_NORTH[1] : 0,
+      isMw ? 160 : this.currentVehicleType === 'bus' ? 56 : 48,
       0,
       this.customPaintColor ?? pSpec.paintColor
     );
@@ -414,32 +508,82 @@ export class CrashLabEngine {
     this.trafficVehicles = [];
     this.vehicles = [this.playerVehicle];
 
-    const configs: Array<{ id: string; type: VehicleType; x: number; z: number; yaw: number; color: number }> =
-      this.trafficMode === 'pileup'
-        ? [
-            { id: 't1', type: 'sedan', x: -3.2, z: -2, yaw: Math.PI * 0.45, color: 0xb8c0c8 },
-            { id: 't2', type: 'hatch', x: 3.0, z: -12, yaw: -Math.PI * 0.48, color: 0x26998a },
-            { id: 't3', type: 'van', x: 0.0, z: -22, yaw: Math.PI * 0.5, color: 0xdce1e8 },
-          ]
-        : this.trafficMode === 'headon'
-          ? [{ id: 't1', type: this.currentVehicleType === 'semi' ? 'bus' : 'truck', x: 0, z: -64, yaw: Math.PI, color: 0xd98a1c }]
-          : this.trafficMode === 'pursuit'
+    const isMw = this.mapId === 'motorway';
+    type SpawnCfg = {
+      id: string;
+      type: VehicleType;
+      x: number;
+      z: number;
+      yaw: number;
+      color: number;
+      role?: VehicleBody['aiRole'];
+      spd?: number;
+      oncoming?: boolean;
+    };
+
+    const configs: SpawnCfg[] =
+      this.trafficMode === 'mayhem' && isMw
+        ? this.lowPowerMode
+          ? [
+              // Chromebook / Fast mode: 4 lighter real GLBs ALL travelling the RIGHT way in your carriageway
+              { id: 'mw1', type: 'muscle', x: MOTORWAY_LANES_NORTH[2], z: 118, yaw: 0, color: 0xc41e25, role: 'cutoff', spd: 32 },
+              { id: 'mw2', type: 'van', x: MOTORWAY_LANES_NORTH[1], z: 76, yaw: 0, color: 0xe3e7ec, role: 'brakechecker', spd: 28 },
+              { id: 'mw3', type: 'rally', x: MOTORWAY_LANES_NORTH[1], z: 184, yaw: 0, color: 0xc7261e, role: 'tailgater', spd: 42 },
+              { id: 'mw4', type: 'semi', x: MOTORWAY_LANES_NORTH[0], z: 42, yaw: 0, color: 0x183c66, role: 'blocker', spd: 25 },
+            ]
+          : [
+              // High mode: 5 balanced real GLBs ALL travelling the RIGHT way in your carriageway
+              { id: 'mw1', type: 'muscle', x: MOTORWAY_LANES_NORTH[2], z: 118, yaw: 0, color: 0xc41e25, role: 'cutoff', spd: 32 },
+              { id: 'mw2', type: 'van', x: MOTORWAY_LANES_NORTH[1], z: 76, yaw: 0, color: 0xe3e7ec, role: 'brakechecker', spd: 28 },
+              { id: 'mw3', type: 'suv', x: MOTORWAY_LANES_NORTH[2], z: 154, yaw: 0, color: 0x1d2128, role: 'rammer', spd: 36 },
+              { id: 'mw4', type: 'rally', x: MOTORWAY_LANES_NORTH[1], z: 184, yaw: 0, color: 0xc7261e, role: 'tailgater', spd: 44 },
+              { id: 'mw5', type: 'semi', x: MOTORWAY_LANES_NORTH[0], z: 36, yaw: 0, color: 0x183c66, role: 'blocker', spd: 25 },
+            ]
+        : this.trafficMode === 'mayhem'
+          ? [
+              { id: 'ch1', type: 'muscle', x: -18, z: -8, yaw: 0, color: 0xc41e25, role: 'rammer', spd: 34 },
+              { id: 'ch2', type: 'suv', x: 18, z: -22, yaw: Math.PI, color: 0x1d2128, role: 'cutoff', spd: 36 },
+              { id: 'ch3', type: 'rally', x: -8, z: -38, yaw: 0.4, color: 0xc7261e, role: 'weaver', spd: 38 },
+              { id: 'ch4', type: 'van', x: 12, z: -4, yaw: 0, color: 0xe3e7ec, role: 'brakechecker', spd: 28 },
+            ]
+          : this.trafficMode === 'pileup'
             ? [
-                { id: 't1', type: 'suv', x: -24, z: -16, yaw: Math.PI, color: 0x2f6a45 },
-                { id: 't2', type: 'muscle', x: 24, z: -28, yaw: Math.PI, color: 0x1e2228 },
+                { id: 't1', type: 'sedan', x: -3.2, z: -2, yaw: Math.PI * 0.45, color: 0xb8c0c8 },
+                { id: 't2', type: 'hatch', x: 3.0, z: -12, yaw: -Math.PI * 0.48, color: 0x26998a },
+                { id: 't3', type: 'van', x: 0.0, z: -22, yaw: Math.PI * 0.5, color: 0xdce1e8 },
               ]
-            : this.trafficMode === 'traffic'
-              ? [
-                  { id: 't1', type: 'sedan', x: -30, z: -10, yaw: 0, color: 0xb8c0c8 },
-                  { id: 't2', type: 'hatch', x: 30, z: 24, yaw: Math.PI, color: 0x1a5fd1 },
-                ]
-              : [
-                  // T-bone target parked right in runway
-                  { id: 't1', type: 'sedan', x: 0, z: 6, yaw: Math.PI * 0.5, color: 0xb8c0c8 },
-                ];
+            : this.trafficMode === 'headon'
+              ? [{ id: 't1', type: this.currentVehicleType === 'semi' ? 'bus' : 'truck', x: isMw ? MOTORWAY_LANES_NORTH[1] : 0, z: isMw ? 40 : -64, yaw: Math.PI, color: 0xd98a1c }]
+              : this.trafficMode === 'pursuit'
+                ? [
+                    { id: 't1', type: 'suv', x: isMw ? MOTORWAY_LANES_NORTH[0] : -24, z: isMw ? 120 : -16, yaw: isMw ? 0 : Math.PI, color: 0x2f6a45, role: 'rammer' },
+                    { id: 't2', type: 'muscle', x: isMw ? MOTORWAY_LANES_NORTH[2] : 24, z: isMw ? 110 : -28, yaw: isMw ? 0 : Math.PI, color: 0x1e2228, role: 'rammer' },
+                  ]
+                : this.trafficMode === 'traffic'
+                  ? [
+                      { id: 't1', type: 'sedan', x: isMw ? MOTORWAY_LANES_NORTH[0] : -30, z: isMw ? 90 : -10, yaw: 0, color: 0xb8c0c8 },
+                      { id: 't2', type: 'hatch', x: isMw ? MOTORWAY_LANES_NORTH[2] : 30, z: isMw ? 45 : 24, yaw: isMw ? 0 : Math.PI, color: 0x1a5fd1 },
+                    ]
+                  : [
+                      // T-bone target parked right in runway
+                      { id: 't1', type: 'sedan', x: isMw ? MOTORWAY_LANES_NORTH[1] : 0, z: isMw ? 80 : 6, yaw: Math.PI * 0.5, color: 0xb8c0c8 },
+                    ];
 
     for (const c of configs) {
       const tv = this.createVehicleBody(c.id, c.type, false, c.x, c.z, c.yaw, c.color);
+      if (c.role) tv.aiRole = c.role;
+      if (c.spd) tv.aiDesiredSpeed = c.spd;
+      tv.aiOncomingSide = Boolean(c.oncoming);
+      tv.aiTargetLaneX = c.x;
+      // Commit initial role long enough for each dashcam maneuver to play out fully
+      if (this.trafficMode === 'mayhem') {
+        tv.aiTimer = 4.5 + Math.random() * 2.5;
+      }
+      // Give motorway traffic an immediate rolling start so action begins instantly!
+      if (isMw && this.trafficMode === 'mayhem') {
+        const dir = c.yaw > Math.PI * 0.5 && c.yaw < Math.PI * 1.5 ? 1 : -1;
+        tv.vz = dir * (c.spd ?? 30) * 0.72;
+      }
       this.trafficVehicles.push(tv);
       this.vehicles.push(tv);
     }
@@ -493,40 +637,94 @@ export class CrashLabEngine {
 
   private applyTimeOfDay(tod: TimeOfDay) {
     this.timeOfDay = tod;
+    const isGrid = this.mapId === 'grid';
+    const isMw = this.mapId === 'motorway';
+    this.sky.setTimeOfDay(tod, isGrid);
     if (tod === 'day') {
-      this.scene.background = new THREE.Color(this.mapId === 'grid' ? 0x6f8296 : 0x9abed8);
-      this.scene.fog = new THREE.FogExp2(this.mapId === 'grid' ? 0x768596 : 0xbed1df, 0.0024);
+      this.scene.background = new THREE.Color(isGrid ? 0x6f8296 : isMw ? 0x8db9e0 : 0x9abed8);
+      this.scene.fog = new THREE.FogExp2(isGrid ? 0x8f9fad : isMw ? 0xbbd5e8 : 0xc3d9e8, isMw ? 0.0024 : 0.0019);
       this.sunLight.color.setHex(0xfff1d6);
-      this.sunLight.intensity = 2.35;
+      this.sunLight.intensity = 2.45;
       this.hemiLight.color.setHex(0xcce2f5);
-      this.hemiLight.groundColor.setHex(0xa89275);
+      this.hemiLight.groundColor.setHex(isMw ? 0x4e6642 : 0xa89275);
       this.hemiLight.intensity = 0.92;
-      this.fillLight.intensity = 0.45;
+      this.fillLight.intensity = 0.48;
       this.renderer.toneMappingExposure = 1.06;
     } else if (tod === 'sunset') {
       this.scene.background = new THREE.Color(0xc4724e);
-      this.scene.fog = new THREE.FogExp2(0x9a6450, 0.0032);
+      this.scene.fog = new THREE.FogExp2(0xc47e56, 0.0024);
       this.sunLight.color.setHex(0xff9c54);
-      this.sunLight.intensity = 2.05;
+      this.sunLight.intensity = 2.25;
       this.hemiLight.color.setHex(0xf2aa79);
       this.hemiLight.groundColor.setHex(0x523930);
-      this.hemiLight.intensity = 0.65;
-      this.fillLight.intensity = 0.30;
-      this.renderer.toneMappingExposure = 1.02;
+      this.hemiLight.intensity = 0.70;
+      this.fillLight.intensity = 0.34;
+      this.renderer.toneMappingExposure = 1.05;
     } else {
-      this.scene.background = new THREE.Color(0x0c121c);
-      this.scene.fog = new THREE.FogExp2(0x0c1320, 0.0046);
-      this.sunLight.color.setHex(0x88a8d8);
-      this.sunLight.intensity = 0.45;
-      this.hemiLight.color.setHex(0x283a58);
+      this.scene.background = new THREE.Color(0x0a101b);
+      this.scene.fog = new THREE.FogExp2(0x101c30, 0.0036);
+      this.sunLight.color.setHex(0x95b2db);
+      this.sunLight.intensity = 0.55;
+      this.hemiLight.color.setHex(0x2d4366);
       this.hemiLight.groundColor.setHex(0x101318);
-      this.hemiLight.intensity = 0.42;
-      this.fillLight.intensity = 0.16;
-      this.renderer.toneMappingExposure = 1.15;
+      this.hemiLight.intensity = 0.48;
+      this.fillLight.intensity = 0.22;
+      this.renderer.toneMappingExposure = 1.18;
     }
+
+    // Build realistic sky-tinted PMREM environment map for metallic clearcoat reflections
+    if (!this.isSoftwareGl) {
+      const envScene = new THREE.Scene();
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(20, 16, 12),
+        new THREE.MeshBasicMaterial({
+          color: tod === 'day' ? 0x9ec6ea : tod === 'sunset' ? 0xde8d5c : 0x18253a,
+          side: THREE.BackSide,
+        })
+      );
+      envScene.add(dome);
+      const groundDisc = new THREE.Mesh(
+        new THREE.PlaneGeometry(40, 40),
+        new THREE.MeshBasicMaterial({
+          color: tod === 'day' ? 0x73695e : tod === 'sunset' ? 0x3b2c25 : 0x0b0e14,
+          side: THREE.DoubleSide,
+        })
+      );
+      groundDisc.rotation.x = Math.PI / 2;
+      groundDisc.position.y = -4;
+      envScene.add(groundDisc);
+      const sunPanel = new THREE.Mesh(
+        new THREE.SphereGeometry(2.6, 8, 8),
+        new THREE.MeshBasicMaterial({
+          color: tod === 'day' ? 0xfff6dc : tod === 'sunset' ? 0xffb36b : 0xaec9f0,
+        })
+      );
+      sunPanel.position.copy(this.sky.sunDir).multiplyScalar(14);
+      envScene.add(sunPanel);
+      const fillBand = new THREE.Mesh(
+        new THREE.BoxGeometry(18, 2.2, 1),
+        new THREE.MeshBasicMaterial({ color: tod === 'day' ? 0xffffff : tod === 'sunset' ? 0xffc796 : 0x3f5e88 })
+      );
+      fillBand.position.set(-10, 6, 8);
+      fillBand.lookAt(0, 0, 0);
+      envScene.add(fillBand);
+      const nextRT = this.pmremGenerator.fromScene(envScene, 0.04);
+      if (this.envRenderTarget) this.envRenderTarget.dispose();
+      this.envRenderTarget = nextRT;
+      this.scene.environment = nextRT.texture;
+      dome.geometry.dispose();
+      (dome.material as THREE.Material).dispose();
+      groundDisc.geometry.dispose();
+      (groundDisc.material as THREE.Material).dispose();
+      sunPanel.geometry.dispose();
+      (sunPanel.material as THREE.Material).dispose();
+      fillBand.geometry.dispose();
+      (fillBand.material as THREE.Material).dispose();
+    }
+
     const isNight = tod === 'night';
     for (const v of this.vehicles) {
-      v.visual.setNightLights(isNight);
+      v.visual.setNightLights(isNight && v.isPlayer);
     }
   }
 
@@ -576,6 +774,7 @@ export class CrashLabEngine {
     if (next !== v.gearIdx) {
       v.gearIdx = next;
       this.audio.playGearShift();
+      this.addHapticPulse(delta > 0 ? 0.24 : 0.16, 0.18);
       this.pushHud();
     }
   }
@@ -597,9 +796,34 @@ export class CrashLabEngine {
     this.pushHud();
   }
 
+  public setLowPowerMode(enabled: boolean) {
+    if (this.lowPowerMode === enabled) return;
+    this.lowPowerMode = enabled;
+    this.lastFixedDt = enabled ? 1 / 60 : 1 / 90;
+    try {
+      localStorage.setItem('crashlab_perf_mode', enabled ? 'fast' : 'high');
+    } catch {
+      // ignore
+    }
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl || enabled ? 1 : Math.min(window.devicePixelRatio || 1, 1.5)
+    );
+    const useShadows = !this.isSoftwareGl && !enabled;
+    this.renderer.shadowMap.enabled = useShadows;
+    this.sunLight.castShadow = useShadows;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.handleResize();
+    this.spawnTrafficFleet();
+    this.pushHud();
+  }
+
   public setMapId(mapId: MapId) {
     if (this.mapId === mapId) return;
     this.mapId = mapId;
+    if (mapId === 'motorway') {
+      // Automatically engage unpredictable aggressive traffic when entering the Motorway!
+      this.trafficMode = 'mayhem';
+    }
     setActiveWorldMap(mapId);
     this.scene.remove(this.world.group);
     this.world.dispose();
@@ -810,20 +1034,57 @@ export class CrashLabEngine {
     return null;
   }
 
-  private triggerRumble(strong: number, weak: number, durationMs: number, delayMs = 0) {
+  private addHapticPulse(strong: number, weak: number) {
+    this.hapticPulseStrong = Math.min(1, Math.max(this.hapticPulseStrong, strong));
+    this.hapticPulseWeak = Math.min(1, Math.max(this.hapticPulseWeak, weak));
+    if (strong > 0.25 || weak > 0.25) this.hapticForcePush = true;
+  }
+
+  private pushHapticActuator(strong: number, weak: number, leftTrig: number, rightTrig: number, durationMs: number) {
     const gp = this.getActiveGamepad();
     if (!gp) return;
     const s = THREE.MathUtils.clamp(strong, 0, 1);
     const w = THREE.MathUtils.clamp(weak, 0, 1);
-    const dur = Math.max(20, Math.round(durationMs));
-    const delay = Math.max(0, Math.round(delayMs));
-    if (s <= 0.01 && w <= 0.01) return;
+    const lt = THREE.MathUtils.clamp(leftTrig, 0, 1);
+    const rt = THREE.MathUtils.clamp(rightTrig, 0, 1);
+    const dur = Math.max(25, Math.round(durationMs));
 
     const act = gp.vibrationActuator;
     if (act && typeof act.playEffect === 'function') {
+      const canTrig =
+        this.hapticTriggerSupported === true ||
+        (this.hapticTriggerSupported === null &&
+          Array.isArray(act.effects) &&
+          act.effects.includes('trigger-rumble'));
+
+      if (canTrig && (lt > 0.01 || rt > 0.01 || s > 0.01 || w > 0.01)) {
+        this.hapticTriggerSupported = true;
+        try {
+          const res = act.playEffect('trigger-rumble', {
+            startDelay: 0,
+            duration: dur,
+            strongMagnitude: s,
+            weakMagnitude: w,
+            leftTrigger: lt,
+            rightTrigger: rt,
+          });
+          if (res && typeof (res as Promise<string>).catch === 'function') {
+            (res as Promise<string>).catch(() => {
+              this.hapticTriggerSupported = false;
+            });
+          }
+          return;
+        } catch {
+          this.hapticTriggerSupported = false;
+        }
+      }
+
       try {
         const res = act.playEffect('dual-rumble', {
-          startDelay: delay, duration: dur, weakMagnitude: w, strongMagnitude: s,
+          startDelay: 0,
+          duration: dur,
+          weakMagnitude: Math.min(1, w + Math.max(lt, rt) * 0.28),
+          strongMagnitude: s,
         });
         if (res && typeof (res as Promise<string>).catch === 'function') {
           (res as Promise<string>).catch(() => {});
@@ -833,8 +1094,9 @@ export class CrashLabEngine {
       }
       return;
     }
+
     const legacy = gp.hapticActuators?.[0];
-    if (legacy && typeof legacy.pulse === 'function') {
+    if (legacy && typeof legacy.pulse === 'function' && (s > 0.01 || w > 0.01)) {
       try {
         const res = legacy.pulse(Math.max(s, w), dur);
         if (res && typeof (res as Promise<boolean>).catch === 'function') {
@@ -846,38 +1108,259 @@ export class CrashLabEngine {
     }
   }
 
+  private triggerRumble(strong: number, weak: number, durationMs: number, delayMs = 0) {
+    if (delayMs > 0) {
+      this.hapticEchoTimer = delayMs * 0.001;
+      this.hapticEchoStrong = Math.min(1, Math.max(this.hapticEchoStrong, strong));
+      this.hapticEchoWeak = Math.min(1, Math.max(this.hapticEchoWeak, weak));
+      return;
+    }
+    const boost = durationMs > 160 ? 1.0 : 0.85;
+    this.hapticImpStrong = Math.min(1, Math.max(this.hapticImpStrong, strong * boost));
+    this.hapticImpWeak = Math.min(1, Math.max(this.hapticImpWeak, weak * boost));
+    this.hapticForcePush = true;
+  }
+
   private triggerImpactRumble(v: VehicleBody, localPt: THREE.Vector3, impactSpeed: number) {
-    if (!v.isPlayer || impactSpeed <= 2.2) return;
-    const normImpact = THREE.MathUtils.clamp(impactSpeed / 26, 0.16, 1.0);
+    if (!v.isPlayer || impactSpeed <= 0.55) return;
+    // Scale smoothly from subtle light parking bump (~0.10) up to full crash crunch (1.0)
+    const normImpact = impactSpeed < 3.0
+      ? THREE.MathUtils.clamp(0.08 + (impactSpeed - 0.55) * 0.095, 0.08, 0.32)
+      : THREE.MathUtils.clamp(0.28 + (impactSpeed - 3.0) / 24, 0.28, 1.0);
+
     const hw = Math.max(0.2, v.spec.width * 0.5);
     const hl = Math.max(0.4, v.spec.length * 0.5);
-    const leftBias = THREE.MathUtils.clamp(-localPt.x / hw, -1, 1);
+    const leftBias = THREE.MathUtils.clamp(-localPt.x / hw, -1, 1); // +1 left (heavy), -1 right (sharp)
     const isFrontHit = localPt.z < -hl * 0.42;
     const isRearHit = localPt.z > hl * 0.42;
-    const dur = 180 + normImpact * 340;
 
     if (isRearHit) {
-      const lWeight = leftBias >= 0 ? 1 : THREE.MathUtils.lerp(1, 0.35, -leftBias);
-      const rWeight = leftBias <= 0 ? 1 : THREE.MathUtils.lerp(1, 0.35, leftBias);
-      this.triggerRumble(normImpact * 0.85 * lWeight, normImpact * 0.9 * rWeight, 115, 0);
-      this.triggerRumble(normImpact * 0.55 * lWeight, normImpact * 0.65 * rWeight, 125, 145);
+      // Initial rear bumper crunch -> delayed whiplash chassis thump (no cancelled playEffect!)
+      const lWeight = leftBias >= 0 ? 1 : THREE.MathUtils.lerp(1, 0.42, -leftBias);
+      const rWeight = leftBias <= 0 ? 1 : THREE.MathUtils.lerp(1, 0.42, leftBias);
+      this.hapticImpStrong = Math.min(1, Math.max(this.hapticImpStrong, normImpact * 0.88 * lWeight));
+      this.hapticImpWeak = Math.min(1, Math.max(this.hapticImpWeak, normImpact * 0.92 * rWeight));
+      this.hapticEchoTimer = 0.13;
+      this.hapticEchoStrong = Math.min(1, Math.max(this.hapticEchoStrong, normImpact * 0.62 * lWeight));
+      this.hapticEchoWeak = Math.min(1, Math.max(this.hapticEchoWeak, normImpact * 0.46 * rWeight));
+      this.hapticForcePush = true;
       return;
     }
+
     if (isFrontHit) {
-      const strong = normImpact * (leftBias >= 0 ? 1.0 : THREE.MathUtils.lerp(1.0, 0.45, -leftBias));
-      const weak = normImpact * (leftBias <= 0 ? 1.0 : THREE.MathUtils.lerp(1.0, 0.45, leftBias));
-      this.triggerRumble(strong, weak, dur);
-      return;
-    }
-    if (Math.abs(leftBias) > 0.25) {
-      if (leftBias > 0) {
-        this.triggerRumble(normImpact, normImpact * THREE.MathUtils.lerp(0.65, 0.22, leftBias), dur * 0.9);
-      } else {
-        this.triggerRumble(normImpact * THREE.MathUtils.lerp(0.65, 0.22, -leftBias), normImpact, dur * 0.9);
+      const strong = normImpact * (leftBias >= 0 ? 1.0 : THREE.MathUtils.lerp(1.0, 0.48, -leftBias));
+      const weak = normImpact * (leftBias <= 0 ? 1.0 : THREE.MathUtils.lerp(1.0, 0.48, leftBias));
+      this.hapticImpStrong = Math.min(1, Math.max(this.hapticImpStrong, strong));
+      this.hapticImpWeak = Math.min(1, Math.max(this.hapticImpWeak, weak));
+      if (impactSpeed > 10) {
+        // Big frontal crash adds delayed secondary body-rebound rattle
+        this.hapticEchoTimer = 0.16;
+        this.hapticEchoStrong = Math.min(1, normImpact * 0.45);
+        this.hapticEchoWeak = Math.min(1, normImpact * 0.58);
       }
+      this.hapticForcePush = true;
       return;
     }
-    this.triggerRumble(normImpact * 0.9, normImpact * 0.48, 240);
+
+    if (Math.abs(leftBias) > 0.25) {
+      // Side T-bone / guardrail slap feels strongly directional
+      if (leftBias > 0) {
+        this.hapticImpStrong = Math.min(1, Math.max(this.hapticImpStrong, normImpact));
+        this.hapticImpWeak = Math.min(1, Math.max(this.hapticImpWeak, normImpact * THREE.MathUtils.lerp(0.68, 0.24, leftBias)));
+      } else {
+        this.hapticImpStrong = Math.min(1, Math.max(this.hapticImpStrong, normImpact * THREE.MathUtils.lerp(0.68, 0.24, -leftBias)));
+        this.hapticImpWeak = Math.min(1, Math.max(this.hapticImpWeak, normImpact));
+      }
+      this.hapticForcePush = true;
+      return;
+    }
+
+    this.hapticImpStrong = Math.min(1, Math.max(this.hapticImpStrong, normImpact * 0.92));
+    this.hapticImpWeak = Math.min(1, Math.max(this.hapticImpWeak, normImpact * 0.56));
+    this.hapticForcePush = true;
+  }
+
+  private updateHaptics(
+    nowMs: number,
+    dt: number,
+    p: VehicleBody,
+    ctrl: ControlInput,
+    maxSlip: number,
+    speed: number
+  ) {
+    // Smooth exponential decay on active impact & mechanical pulse envelopes
+    this.hapticImpStrong *= Math.exp(-dt * 4.8);
+    this.hapticImpWeak *= Math.exp(-dt * 6.6);
+    this.hapticPulseStrong *= Math.exp(-dt * 16.0);
+    this.hapticPulseWeak *= Math.exp(-dt * 19.0);
+    if (this.hapticImpStrong < 0.01) this.hapticImpStrong = 0;
+    if (this.hapticImpWeak < 0.01) this.hapticImpWeak = 0;
+    if (this.hapticPulseStrong < 0.01) this.hapticPulseStrong = 0;
+    if (this.hapticPulseWeak < 0.01) this.hapticPulseWeak = 0;
+
+    if (this.hapticEchoTimer > 0) {
+      this.hapticEchoTimer -= dt;
+      if (this.hapticEchoTimer <= 0) {
+        this.hapticImpStrong = Math.min(1, Math.max(this.hapticImpStrong, this.hapticEchoStrong));
+        this.hapticImpWeak = Math.min(1, Math.max(this.hapticImpWeak, this.hapticEchoWeak));
+        this.hapticEchoStrong = 0;
+        this.hapticEchoWeak = 0;
+        this.hapticForcePush = true;
+      }
+    }
+
+    if (!this.gamepadConnected) return;
+
+    const t = nowMs * 0.001;
+    let strong = Math.max(this.hapticImpStrong, this.hapticPulseStrong);
+    let weak = Math.max(this.hapticImpWeak, this.hapticPulseWeak);
+    let leftTrig = 0;
+    let rightTrig = 0;
+
+    // 1. Engine character rumble (idle thrum, load growl, redline buzz, misfire shudder)
+    if (!p.engineStalled) {
+      const heavyEngine = p.spec.sound === 'diesel' || p.spec.sound === 'v8' ? 1.45 : p.spec.sound === 'v6' ? 1.0 : 0.85;
+      const idleThrum = (0.015 + ctrl.throttle * 0.045) * heavyEngine;
+      const rpmBuzz = p.rpmRatio > 0.72 ? THREE.MathUtils.clamp((p.rpmRatio - 0.72) / 0.28, 0, 1) * 0.14 : 0;
+      const rpmPulse = 0.7 + 0.3 * Math.sin(t * (14 + p.rpmRatio * 48));
+      strong += idleThrum * rpmPulse;
+      weak += rpmBuzz * (0.65 + 0.35 * Math.sin(t * 72));
+      if (p.rpmRatio > 0.90 && ctrl.throttle > 0.5) {
+        rightTrig = Math.max(rightTrig, 0.22 * (Math.sin(t * 54) * 0.5 + 0.5));
+      }
+      if (p.damage.engine > 0.55) {
+        const misfire = Math.sin(t * 17) * Math.sin(t * 7.3);
+        if (misfire > 0.55) {
+          strong += 0.18 * (p.damage.engine - 0.4);
+          weak += 0.12 * (p.damage.engine - 0.4);
+        }
+      }
+    }
+
+    // 2. Suspension compression spikes (bumps, curbs, landings, ramp entries)
+    for (let i = 0; i < 4; i++) {
+      const dComp = p.wheelComp[i] - this.hapticPrevWheelComp[i];
+      this.hapticPrevWheelComp[i] = p.wheelComp[i];
+      if (dComp > 0.045 && p.grounded) {
+        const bump = THREE.MathUtils.clamp((dComp - 0.045) * 4.5, 0.06, 0.45);
+        if (i % 2 === 0) strong = Math.max(strong, bump);
+        else weak = Math.max(weak, bump * 0.92);
+      }
+    }
+
+    // 3. Road / Surface Texture (distinct per-surface feel!)
+    if (p.grounded && speed > 2.2) {
+      const spdNorm = THREE.MathUtils.clamp((speed - 2.2) / 34, 0, 1);
+      if (p.surface === 'gravel') {
+        const chop = 0.45 + 0.55 * Math.abs(Math.sin(t * 28 + p.z * 0.9));
+        strong += spdNorm * 0.22 * chop;
+        weak += spdNorm * 0.34 * (0.4 + 0.6 * Math.abs(Math.cos(t * 43 + p.x * 1.1)));
+      } else if (p.surface === 'sand') {
+        const bog = 0.65 + 0.35 * Math.sin(t * 12);
+        strong += spdNorm * 0.28 * bog;
+        weak += spdNorm * 0.12;
+      } else if (p.surface === 'wet') {
+        const hydro = Math.sin(t * 36) * 0.5 + 0.5;
+        weak += spdNorm * 0.14 * hydro;
+        strong += spdNorm * 0.05;
+      } else if (p.surface === 'steel') {
+        weak += spdNorm * 0.26 * (0.7 + 0.3 * Math.sin(t * 90));
+        strong += spdNorm * 0.09;
+      } else if (p.surface === 'ice') {
+        weak += spdNorm * 0.05;
+      } else {
+        // Subtle tarmac grain at high speed
+        weak += spdNorm * spdNorm * 0.085;
+        // Rhythmic expansion-joint ticks on the Motorway deck (~every 28m)
+        if (this.mapId === 'motorway' && speed > 9) {
+          const jIdx = Math.floor(p.z / 28);
+          if (jIdx !== this.hapticLastJointIdx) {
+            this.hapticLastJointIdx = jIdx;
+            const jHit = THREE.MathUtils.clamp(speed / 48, 0.06, 0.20);
+            this.addHapticPulse(jHit, jHit * 0.72);
+          }
+        }
+      }
+    }
+
+    // 4. Tire slip / drift chatter + wheelspin RT feedback
+    if (p.grounded && speed > 2.5 && maxSlip > 6.5) {
+      const slipAmt = THREE.MathUtils.clamp((maxSlip - 6.5) / 22, 0, 1);
+      const surfMult = p.surface === 'ice' ? 0.32 : p.surface === 'wet' ? 0.65 : p.surface === 'sand' ? 0.55 : 1.0;
+      const chatter = 0.72 + 0.28 * Math.sin(t * 46);
+      weak += slipAmt * 0.34 * surfMult * chatter;
+      strong += slipAmt * 0.12 * surfMult;
+      if (ctrl.throttle > 0.35) {
+        rightTrig = Math.max(rightTrig, slipAmt * 0.55 * surfMult);
+      }
+    }
+
+    // 5. ABS pulsing brake feedback (realistic ~14 Hz brake pedal pulse!)
+    if (p.grounded && ctrl.brake > 0.32 && speed > 4.5) {
+      const hardBrake = THREE.MathUtils.clamp((ctrl.brake - 0.32) / 0.68, 0, 1);
+      const slippingHard = maxSlip > 8 || p.surface === 'wet' || p.surface === 'ice' || p.surface === 'gravel';
+      if (this.absEnabled && (slippingHard || hardBrake > 0.55)) {
+        const absPulse = Math.sin(t * 88) > 0 ? 1.0 : 0.18;
+        leftTrig = Math.max(leftTrig, hardBrake * (slippingHard ? 0.72 : 0.38) * absPulse);
+        weak += hardBrake * 0.16 * absPulse;
+        strong += hardBrake * 0.07 * absPulse;
+      } else {
+        leftTrig = Math.max(leftTrig, hardBrake * (slippingHard ? 0.48 : 0.24));
+        strong += hardBrake * 0.08;
+      }
+    }
+
+    // 6. Continuous metal scraping against walls / barriers / cars
+    if (this.scrapeIntensity > 0.03) {
+      const grind = 0.58 + 0.42 * Math.abs(Math.sin(t * 64 + p.x * 2));
+      weak += this.scrapeIntensity * 0.68 * grind;
+      strong += this.scrapeIntensity * 0.28;
+    }
+
+    // 7. Damaged or detached wheel wobble / rim hop (rhythmic at wheel spin rate!)
+    if (p.grounded && speed > 1.8) {
+      const wheelPhase = p.wheelSpin;
+      const spdFactor = THREE.MathUtils.clamp(speed / 24, 0.25, 1.0);
+      for (let i = 0; i < 4; i++) {
+        if (p.visual.wheelDetached[i]) {
+          const hop = Math.abs(Math.sin(wheelPhase + i * 0.9));
+          strong += (0.28 + hop * 0.30) * spdFactor;
+          weak += (0.36 + hop * 0.24) * spdFactor;
+          break;
+        } else if (p.damage.wheels[i] > 0.45) {
+          const wobble = Math.max(0, Math.sin(wheelPhase + i * 1.4));
+          const mag = (p.damage.wheels[i] - 0.4) * 0.38 * spdFactor * wobble;
+          if (i % 2 === 0) strong += mag;
+          else weak += mag;
+        }
+      }
+    }
+
+    strong = THREE.MathUtils.clamp(strong, 0, 1);
+    weak = THREE.MathUtils.clamp(weak, 0, 1);
+    leftTrig = THREE.MathUtils.clamp(leftTrig, 0, 1);
+    rightTrig = THREE.MathUtils.clamp(rightTrig, 0, 1);
+
+    // Rate-limit actuator IPC (~25 Hz) while immediately flushing big impact spikes
+    const deltaMax = Math.max(
+      Math.abs(strong - this.hapticLastStrong),
+      Math.abs(weak - this.hapticLastWeak),
+      Math.abs(leftTrig - this.hapticLastLt),
+      Math.abs(rightTrig - this.hapticLastRt)
+    );
+    const elapsed = nowMs - this.hapticLastPushAt;
+    const active = strong > 0.015 || weak > 0.015 || leftTrig > 0.015 || rightTrig > 0.015;
+    const wasActive = this.hapticLastStrong > 0.015 || this.hapticLastWeak > 0.015 || this.hapticLastLt > 0.015 || this.hapticLastRt > 0.015;
+
+    if (this.hapticForcePush || (active && (elapsed >= 42 || deltaMax > 0.14)) || (!active && wasActive)) {
+      this.hapticForcePush = false;
+      this.hapticLastPushAt = nowMs;
+      this.hapticLastStrong = strong;
+      this.hapticLastWeak = weak;
+      this.hapticLastLt = leftTrig;
+      this.hapticLastRt = rightTrig;
+      this.pushHapticActuator(strong, weak, leftTrig, rightTrig, active ? 70 : 25);
+    }
   }
 
   private pollGamepad(rawDt: number) {
@@ -1010,10 +1493,12 @@ export class CrashLabEngine {
       this.playerVehicle.visual.setHazardLights(blinkOn);
     }
 
-    const fixedDt = 1 / 120;
+    const fixedDt = this.lowPowerMode ? 1 / 60 : 1 / 90;
+    const maxSteps = this.lowPowerMode ? 3 : 4;
+    this.lastFixedDt = fixedDt;
     this.accumulator += scaledDt;
     let steps = 0;
-    while (this.accumulator >= fixedDt && steps < 8) {
+    while (this.accumulator >= fixedDt && steps < maxSteps) {
       this.stepPhysics(fixedDt);
       this.accumulator -= fixedDt;
       steps++;
@@ -1023,8 +1508,16 @@ export class CrashLabEngine {
     this.vfx.update(scaledDt);
 
     this.updateCamera(rawDt);
-    this.sunLight.position.set(this.playerVehicle.x + 56, 72, this.playerVehicle.z + 44);
-    this.sunLight.target.position.set(this.playerVehicle.x, 0, this.playerVehicle.z);
+    this.sky.update((now - this.startElapsed) * 0.001, this.camera.position);
+    const snap = 0.5;
+    const tx = Math.round(this.playerVehicle.x / snap) * snap;
+    const tz = Math.round(this.playerVehicle.z / snap) * snap;
+    this.sunLight.position.set(
+      tx + this.sky.sunDir.x * 84,
+      this.sky.sunDir.y * 84,
+      tz + this.sky.sunDir.z * 84
+    );
+    this.sunLight.target.position.set(tx, 0, tz);
     this.sunLight.target.updateMatrixWorld();
 
     // Audio & continuous haptics
@@ -1052,31 +1545,14 @@ export class CrashLabEngine {
       this.audio.setHorn(true, p.spec.id === 'bus' || p.spec.id === 'semi');
     }
 
-    if (this.gamepadConnected && p.grounded && speed > 4.0 && now - this.lastSurfaceRumbleAt > 85) {
-      let surfWeak = 0;
-      let surfStrong = 0;
-      if (p.surface === 'gravel' || p.surface === 'sand') {
-        const sf = THREE.MathUtils.clamp((speed - 4) / 28, 0.08, 0.34);
-        surfWeak = sf * 0.7;
-        surfStrong = sf * 0.3;
-      }
-      if (maxSlip > 12.5) {
-        const slf = THREE.MathUtils.clamp((maxSlip - 12.5) / 24, 0, 0.36);
-        surfWeak = Math.max(surfWeak, slf);
-        surfStrong = Math.max(surfStrong, slf * 0.25);
-      }
-      if (surfWeak > 0.05 || surfStrong > 0.05) {
-        this.lastSurfaceRumbleAt = now;
-        this.triggerRumble(surfStrong, surfWeak, 75);
-      }
-    }
+    this.updateHaptics(now, rawDt, p, ctrl, maxSlip, speed);
 
     if (!this.contextLost) {
       this.renderer.render(this.scene, this.camera);
     }
 
     this.hudTimer += rawDt;
-    if (this.hudTimer >= 0.05) {
+    if (this.hudTimer >= (this.lowPowerMode ? 0.10 : 0.065)) {
       this.hudTimer = 0;
       this.pushHud();
     }
@@ -1131,41 +1607,682 @@ export class CrashLabEngine {
       return { throttle: 0.88, brake: 0, steer: THREE.MathUtils.clamp(-dYaw * 2.2, -1, 1), handbrake: false };
     }
     if (this.trafficMode === 'pursuit' && !v.engineStalled) {
-      const dx = this.playerVehicle.x - v.x;
-      const dz = this.playerVehicle.z - v.z;
-      const desiredYaw = Math.atan2(-dx, -dz);
-      let dYaw = desiredYaw - v.yaw;
-      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-      return {
-        throttle: Math.abs(dYaw) > 1.2 ? 0.45 : 0.86,
-        brake: 0,
-        steer: THREE.MathUtils.clamp(-dYaw * 2.4, -1, 1),
-        handbrake: false,
-      };
+      const p = this.playerVehicle;
+      return this.steerTowardWithAiAvoidance(v, p.x, p.z, 0.88, true);
+    }
+
+    if (this.trafficMode === 'mayhem' && !v.engineStalled) {
+      return this.getMayhemAiControl(v);
     }
 
     // Circuit waypoints
-    const pts: Array<[number, number]> = [
-      [-32, -55], [32, -55], [40, 26], [-32, 26],
-    ];
+    const pts: Array<[number, number]> = this.mapId === 'motorway'
+      ? [[8.4, -260], [-8.4, -260], [-8.4, 260], [8.4, 260]]
+      : [[-32, -55], [32, -55], [40, 26], [-32, 26]];
     const [tx, tz] = pts[v.trafficWaypoint % pts.length];
     const dx = tx - v.x;
     const dz = tz - v.z;
     if (dx * dx + dz * dz < 14 * 14) v.trafficWaypoint = (v.trafficWaypoint + 1) % pts.length;
-    const desiredYaw = Math.atan2(-dx, -dz);
+    return this.steerTowardWithAiAvoidance(v, tx, tz, 0.62, false);
+  }
+
+  private steerTowardWithAiAvoidance(
+    v: VehicleBody,
+    goalX: number,
+    goalZ: number,
+    baseThrottle: number,
+    aggressive: boolean
+  ): ControlInput {
+    const cosY = Math.cos(v.yaw);
+    const sinY = Math.sin(v.yaw);
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+    const rightX = cosY;
+    const rightZ = -sinY;
+    const speed = Math.hypot(v.vx, v.vz);
+
+    let tx = goalX;
+    let tz = goalZ;
+    let brake = 0;
+    let throttle = v.engineStalled ? 0 : baseThrottle;
+    let forceSide = 0;
+
+    // Zero-alloc separation & forward-cone avoidance against other AI cars only (never avoid player)
+    const fleet = this.trafficVehicles;
+    for (let i = 0; i < fleet.length; i++) {
+      const other = fleet[i];
+      if (other === v) continue;
+      const ox = other.x - v.x;
+      const oz = other.z - v.z;
+      const distSq = ox * ox + oz * oz;
+      if (distSq > 34 * 34 || distSq < 0.001) continue;
+      const dist = Math.sqrt(distSq);
+
+      const widthSum = (v.spec.width + other.spec.width) * 0.5;
+      const lenSum = (v.spec.length + other.spec.length) * 0.5;
+      const fwdProj = ox * fwdX + oz * fwdZ;
+      const latProj = ox * rightX + oz * rightZ;
+
+      // Forward-cone dodge & headway braking
+      const lookAhead = aggressive ? Math.max(18, speed * 0.85) : Math.max(14, speed * 0.75);
+      const latSafe = widthSum + 2.6;
+      if (fwdProj > -lenSum * 0.3 && fwdProj < lookAhead + lenSum && Math.abs(latProj) < latSafe) {
+        const urgency = 1 - THREE.MathUtils.clamp(fwdProj / (lookAhead + lenSum), 0, 1);
+        let dodgeDir: number;
+        if (Math.abs(latProj) < 0.65) {
+          dodgeDir = v.id < other.id ? -1 : 1;
+        } else {
+          dodgeDir = latProj > 0 ? -1 : 1;
+        }
+        const push = (5.5 + urgency * 12.0) * dodgeDir;
+        tx += rightX * push;
+        tz += rightZ * push;
+        forceSide += dodgeDir * (0.35 + urgency * 0.65);
+
+        if (fwdProj > 0 && fwdProj < lenSum + 10.5 && Math.abs(latProj) < widthSum + 1.1) {
+          throttle = Math.min(throttle, 0.08);
+          brake = Math.max(brake, urgency > 0.45 ? 0.95 : 0.5);
+        }
+      }
+
+      // Close-range radial repulsion so chasing AI fan out around the player instead of dogpiling
+      const safeR = widthSum + lenSum + 4.5;
+      if (dist < safeR) {
+        const rep = ((safeR - dist) / safeR) * 14.0;
+        tx -= (ox / dist) * rep;
+        tz -= (oz / dist) * rep;
+      }
+    }
+
+    const desiredYaw = Math.atan2(-(tx - v.x), -(tz - v.z));
     let dYaw = desiredYaw - v.yaw;
     while (dYaw > Math.PI) dYaw -= Math.PI * 2;
     while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+
+    if (brake === 0 && Math.abs(dYaw) > (aggressive ? 1.3 : 0.7)) {
+      throttle = Math.min(throttle, aggressive ? 0.52 : 0.35);
+      if (!aggressive && Math.abs(dYaw) > 1.2) brake = 0.3;
+    }
+
     return {
-      throttle: v.engineStalled ? 0 : Math.abs(dYaw) > 0.7 ? 0.35 : 0.62,
-      brake: Math.abs(dYaw) > 1.2 ? 0.3 : 0,
-      steer: THREE.MathUtils.clamp(-dYaw * 2.0, -1, 1),
-      handbrake: false,
+      throttle: brake > 0.6 ? 0 : throttle,
+      brake,
+      steer: THREE.MathUtils.clamp(-dYaw * (aggressive ? 2.5 : 2.0) + forceSide * 0.45, -1, 1),
+      handbrake: aggressive && Math.abs(dYaw) > 1.7 && speed > 14 && brake < 0.5,
     };
   }
 
+  private applyMotorwayAiAvoidance(
+    v: VehicleBody,
+    desiredX: number,
+    desiredSpeed: number,
+    travellingSouth: boolean,
+    minX: number,
+    maxX: number
+  ): { x: number; speed: number; slamBrake: boolean; steerBias: number } {
+    const myDirZ = travellingSouth ? 1 : -1;
+    const widthSelf = v.spec.width * 0.5;
+    const lenSelf = v.spec.length * 0.5;
+    const fleet = this.trafficVehicles;
+
+    // Quick check if current desiredX is clear of all other AI cars
+    let needDodge = false;
+    let maxSpeedCap = desiredSpeed;
+    let slamBrake = false;
+    let steerBias = 0;
+
+    for (let i = 0; i < fleet.length; i++) {
+      const other = fleet[i];
+      if (other === v) continue;
+      const dxDes = other.x - desiredX;
+      const dz = other.z - v.z; // positive => other is south of v
+      const along = dz * myDirZ; // positive => other is ahead of v
+      const latNow = Math.abs(other.x - v.x);
+      // Tight AI-to-AI buffer: prevent contact between teammates WITHOUT neutralizing aggressive cut-offs on the player!
+      const latSafe = widthSelf + other.spec.width * 0.5 + 0.85;
+      const lenSum = lenSelf + other.spec.length * 0.5;
+
+      const otherDirZ = Math.cos(other.yaw) < 0 ? 1 : -1;
+      const isHeadOn = otherDirZ !== myDirZ;
+      const aheadWindow = isHeadOn ? 44 : 16;
+
+      if (along > -(lenSum + 2.5) && along < aheadWindow + lenSum) {
+        if (Math.abs(dxDes) < latSafe || (latNow < latSafe && along > -lenSum)) {
+          needDodge = true;
+        }
+        // Speed / headway guard strictly against fellow AI cars directly ahead
+        if (along > 0 && latNow < widthSelf + other.spec.width * 0.5 + 0.65) {
+          const otherSpeed = Math.hypot(other.vx, other.vz);
+          if (isHeadOn) {
+            if (along < lenSum + 14) {
+              maxSpeedCap = Math.min(maxSpeedCap, Math.max(10, desiredSpeed * 0.45));
+              if (along < lenSum + 9) slamBrake = true;
+            }
+          } else {
+            if (along < lenSum + 10) {
+              maxSpeedCap = Math.min(maxSpeedCap, Math.max(6, otherSpeed - 2));
+            }
+            if (along < lenSum + 5.5) {
+              slamBrake = true;
+            }
+          }
+        }
+      }
+    }
+
+    const out = this._mwAvoid;
+    if (!needDodge) {
+      out.x = desiredX;
+      out.speed = maxSpeedCap;
+      out.slamBrake = slamBrake;
+      out.steerBias = steerBias;
+      return out;
+    }
+
+    // Score candidate lanes across the carriageway to pick the cleanest open lane closest to desiredX
+    let bestX = desiredX;
+    let bestScore = Infinity;
+    const span = maxX - minX;
+    const steps = 6;
+    for (let s = 0; s <= steps; s++) {
+      const cx = minX + (span * s) / steps;
+      let score = Math.abs(cx - desiredX) * 2.2;
+
+      for (let i = 0; i < fleet.length; i++) {
+        const other = fleet[i];
+        if (other === v) continue;
+        const along = (other.z - v.z) * myDirZ;
+        const lenSum = lenSelf + other.spec.length * 0.5;
+        const otherDirZ = Math.cos(other.yaw) < 0 ? 1 : -1;
+        const isHeadOn = otherDirZ !== myDirZ;
+        const aheadWindow = isHeadOn ? 46 : 18;
+        if (along < -(lenSum + 3.0) || along > aheadWindow + lenSum) continue;
+
+        const latClear = widthSelf + other.spec.width * 0.5 + 1.05;
+        const latDist = Math.abs(other.x - cx);
+        if (latDist < latClear) {
+          const proximity = 1 - THREE.MathUtils.clamp(Math.abs(along) / (aheadWindow + lenSum), 0, 1);
+          score += (latClear - latDist) * (45 + proximity * 190) + (isHeadOn ? 140 : 60);
+        }
+        // Symmetric head-on tie-breaker so two AI cars split opposite directions instead of both picking same side
+        if (isHeadOn && Math.abs(other.x - v.x) < 1.25) {
+          const preferSide = v.id < other.id ? -1 : 1;
+          if ((cx - v.x) * preferSide > 0) score -= 6;
+        }
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestX = cx;
+      }
+    }
+
+    // Add decisive lateral bias so the car gets out of the teammate's lane cleanly
+    const shift = bestX - v.x;
+    if (Math.abs(shift) > 0.5) {
+      steerBias = Math.sign(shift) * (travellingSouth ? -0.34 : 0.34);
+    }
+
+    out.x = THREE.MathUtils.clamp(bestX, minX, maxX);
+    out.speed = maxSpeedCap;
+    out.slamBrake = slamBrake;
+    out.steerBias = steerBias;
+    return out;
+  }
+
+  private getMayhemAiControl(v: VehicleBody): ControlInput {
+    const dt = this.lastFixedDt;
+    const p = this.playerVehicle;
+    const dxP = p.x - v.x;
+    const dzP = p.z - v.z; // positive => player is south/behind v when heading north (-Z)
+    const distP = Math.hypot(dxP, dzP);
+    const speed = Math.hypot(v.vx, v.vz);
+    const isMw = this.mapId === 'motorway';
+
+    const nowMs = performance.now();
+    const pSpeed = Math.hypot(p.vx, p.vz);
+    const playerOnNorth = p.x >= 0;
+
+    v.aiTimer -= dt;
+    // Allow early role switch only if the car got left way behind/far ahead relative to a committed maneuver
+    const outOfRange = isMw && (dzP > 110 || dzP < -75);
+    if (v.aiTimer <= 0 || (outOfRange && v.aiTimer < 2.2)) {
+      // Commit to full dashcam road-rage maneuvers (3.5s–6.5s) instead of nervously flipping every second!
+      v.aiBrakeCheckActive = false;
+      v.aiSwerveDir = Math.random() < 0.5 ? -1 : 1;
+      v.aiTimer = 3.5 + Math.random() * 3.0;
+      v.visual.setHazardLights(false);
+      const roll = Math.random();
+
+      if (!isMw) {
+        if (roll < 0.22) v.aiRole = 'rammer';
+        else if (roll < 0.40) v.aiRole = 'cutoff';
+        else if (roll < 0.56) v.aiRole = 'tailgater';
+        else if (roll < 0.72) v.aiRole = 'brakechecker';
+        else if (roll < 0.86) v.aiRole = 'swerver';
+        else v.aiRole = 'weaver';
+      } else {
+        // Player heading north (-Z): dzP > 0 means AI is AHEAD of player
+        const aiAhead = dzP > 6;
+        const aiBeside = Math.abs(dzP) <= 10;
+        const aiBehind = dzP < -6;
+
+        // Keep highway traffic flowing in the same direction (no random wrong-way U-turns into your lane)
+        if (aiBehind) {
+          // Behind you: angry tailgater/bump-drafter, high-speed gap-squeezer, or PIT rammer
+          if (roll < 0.48) v.aiRole = 'tailgater';
+          else if (roll < 0.76) v.aiRole = 'weaver';
+          else v.aiRole = 'rammer';
+        } else if (aiBeside) {
+          // Door-to-door: squeeze/PIT sideswipe, sudden cut-off, or panic over-correct
+          if (roll < 0.55) v.aiRole = 'rammer';
+          else if (roll < 0.82) v.aiRole = 'cutoff';
+          else v.aiRole = 'swerver';
+        } else if (aiAhead) {
+          // Ahead of you: last-second no-signal cut-off, hard brake-check, mirror-blocker, or panic fishtail
+          if (roll < 0.30) v.aiRole = 'cutoff';
+          else if (roll < 0.58) v.aiRole = 'brakechecker';
+          else if (roll < 0.78) v.aiRole = 'blocker';
+          else v.aiRole = 'swerver';
+        } else {
+          v.aiRole = roll < 0.5 ? 'cutoff' : 'weaver';
+        }
+      }
+    }
+
+    if (!isMw) {
+      // On Desert / Grid Lab arenas: genuinely distinct dashcam attack trajectories targeting ONLY the player
+      const pCos = Math.cos(p.yaw);
+      const pSin = Math.sin(p.yaw);
+      const pFwdX = -pSin;
+      const pFwdZ = -pCos;
+      const pRightX = pCos;
+      const pRightZ = -pSin;
+
+      if (v.aiRole === 'brakechecker') {
+        if (distP < 24 && distP > 5) {
+          // Hard brake-check with flashing hazards & white tire-lockup smoke!
+          v.visual.setHazardLights(Math.floor(nowMs * 0.012) % 2 === 0);
+          if (speed > 8 && Math.random() < 0.25) {
+            this.vfx.emitPuff(
+              'smoke',
+              v.x + (Math.random() - 0.5) * 1.3,
+              v.y - v.spec.cgHeight + 0.25,
+              v.z + (Math.random() - 0.5) * 1.3,
+              -v.vx * 0.15,
+              0.7 + Math.random() * 0.5,
+              -v.vz * 0.15,
+              0.55,
+              2.6,
+              0.65,
+              0xe8ecf2
+            );
+          }
+          return { throttle: 0, brake: 1, steer: Math.sin(nowMs * 0.014) * 0.18, handbrake: speed > 18 };
+        }
+        // Sprint directly into the player's forward lane
+        const tx = p.x + pFwdX * 16;
+        const tz = p.z + pFwdZ * 16;
+        return this.steerTowardWithAiAvoidance(v, tx, tz, 1.0, true);
+      }
+
+      if (v.aiRole === 'swerver') {
+        // Violent pendulum fishtail with handbrake kicks + tire smoke
+        const wave = Math.sin(nowMs * 0.0085 + v.aiSwerveDir);
+        const tx = p.x + pRightX * wave * 9.5 + pFwdX * 6;
+        const tz = p.z + pRightZ * wave * 9.5 + pFwdZ * 6;
+        const ctrl = this.steerTowardWithAiAvoidance(v, tx, tz, 0.96, true);
+        if (Math.abs(wave) > 0.82 && speed > 12) {
+          ctrl.handbrake = true;
+          v.visual.setHazardLights(Math.floor(nowMs * 0.01) % 2 === 0);
+          if (Math.random() < 0.24) {
+            this.vfx.emitPuff(
+              'smoke',
+              v.x + (Math.random() - 0.5) * 1.2,
+              v.y - v.spec.cgHeight + 0.24,
+              v.z + (Math.random() - 0.5) * 1.2,
+              -v.vx * 0.12,
+              0.65,
+              -v.vz * 0.12,
+              0.52,
+              2.4,
+              0.58,
+              0xe6eaef
+            );
+          }
+        }
+        return ctrl;
+      }
+
+      if (v.aiRole === 'rammer') {
+        // T-bone angle: aim straight into the player's side door perpendicular to their path
+        const sideDot = (v.x - p.x) * pRightX + (v.z - p.z) * pRightZ;
+        const attackSide = sideDot >= 0 ? 1 : -1;
+        const tx = p.x + p.vx * 0.32 + (distP > 11 ? pRightX * attackSide * 2.2 : 0);
+        const tz = p.z + p.vz * 0.32 + (distP > 11 ? pRightZ * attackSide * 2.2 : 0);
+        return this.steerTowardWithAiAvoidance(v, tx, tz, 1.0, true);
+      }
+
+      if (v.aiRole === 'cutoff') {
+        // Cross perpendicularly 7–10m ahead of the player's nose
+        const lead = distP > 16 ? 10 : 7;
+        const crossSide = v.aiSwerveDir * (distP > 14 ? 8 : -2);
+        const tx = p.x + pFwdX * lead + pRightX * crossSide;
+        const tz = p.z + pFwdZ * lead + pRightZ * crossSide;
+        return this.steerTowardWithAiAvoidance(v, tx, tz, 1.0, true);
+      }
+
+      if (v.aiRole === 'tailgater') {
+        // Hunt 5–7m behind player's rear bumper, then boost in to rear-end
+        const rearDist = distP > 10 ? 6.5 : 0.8;
+        const tx = p.x - pFwdX * rearDist + p.vx * 0.25;
+        const tz = p.z - pFwdZ * rearDist + p.vz * 0.25;
+        if (distP < 12) v.visual.setHazardLights(Math.floor(nowMs * 0.01) % 2 === 0);
+        return this.steerTowardWithAiAvoidance(v, tx, tz, 1.0, true);
+      }
+
+      // 'weaver': wide fast flanking arc (±12m) slashing past the player's front bumper
+      const flank = Math.sin(nowMs * 0.0046 + v.aiSwerveDir) * 12;
+      const tx = p.x + pFwdX * 8 + pRightX * flank;
+      const tz = p.z + pFwdZ * 8 + pRightZ * flank;
+      return this.steerTowardWithAiAvoidance(v, tx, tz, 1.0, true);
+    }
+
+    // === Motorway Real-Life Dashcam Aggressive AI (Targets ONLY the player, dodges fellow AI) ===
+    const lanes = v.aiOncomingSide ? MOTORWAY_LANES_SOUTH : MOTORWAY_LANES_NORTH;
+    const minX = v.aiOncomingSide ? -15.6 : 2.3;
+    const maxX = v.aiOncomingSide ? -2.3 : 15.6;
+
+    // Head southbound for oncoming wrong-way lunatics, northbound for same-direction road rage
+    const travellingSouth = v.aiRole === 'wrongway' || (v.aiOncomingSide && v.x < -0.5);
+    let targetX = THREE.MathUtils.clamp(v.aiTargetLaneX, minX, maxX);
+    let targetSpeed = v.aiDesiredSpeed;
+    let slamBrake = false;
+    let fakeBrakeTap = false;
+    let panicHandbrake = false;
+    let steerBias = 0;
+
+    if (travellingSouth && v.x > 0.5) {
+      // Wrong-way game of chicken inside YOUR carriageway with sharp last-second feint (still dodges AI!)
+      const feint = distP < 48 && distP > 14 ? Math.sin(nowMs * 0.0075 + v.aiSwerveDir) * 2.8 : 0;
+      const rawTargetX = THREE.MathUtils.clamp(p.x + p.vx * 0.30 + feint, 2.3, 15.6);
+      const safe = this.applyMotorwayAiAvoidance(v, rawTargetX, 40, true, 2.3, 15.6);
+      v.visual.setHazardLights(distP < 65 && Math.floor(nowMs * 0.009) % 2 === 0);
+      const desiredYaw = Math.PI + THREE.MathUtils.clamp((safe.x - v.x) * 0.14, -0.62, 0.62);
+      let dYaw = desiredYaw - v.yaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      return {
+        throttle: safe.slamBrake ? 0 : speed < safe.speed ? 1.0 : 0.48,
+        brake: safe.slamBrake ? 0.9 : 0,
+        steer: THREE.MathUtils.clamp(-dYaw * 3.1 + safe.steerBias, -1, 1),
+        handbrake: false,
+      };
+    }
+
+    if (v.aiRole === 'cutoff') {
+      // Classic dashcam "no-signal swoop & dive": whips diagonally across lanes inches off your front bumper!
+      if (!travellingSouth && playerOnNorth) {
+        if (dzP > 2 && dzP < 34) {
+          targetX = THREE.MathUtils.clamp(p.x + p.vx * 0.16, 2.4, 15.4);
+          steerBias = Math.sign(targetX - v.x) * 0.44;
+          targetSpeed = Math.max(20, pSpeed - 2);
+          if (dzP < 16 && Math.abs(dxP) < 2.8) {
+            fakeBrakeTap = true; // lift/tap brakes mid-cut-off!
+            v.visual.setHazardLights(Math.floor(nowMs * 0.012) % 2 === 0);
+          }
+        } else if (dzP >= -16 && dzP <= 2) {
+          // Surge past your front fender in the adjacent lane to set up the swoop
+          targetX = p.x + (p.x > 8.4 ? -4.2 : 4.2);
+          targetSpeed = Math.max(34, pSpeed + 16);
+        } else {
+          targetX = p.x + (p.x > 8.4 ? -4.2 : 4.2);
+          targetSpeed = Math.max(28, pSpeed + 2);
+        }
+      }
+    } else if (v.aiRole === 'tailgater') {
+      // Angry bumper-rider: locks 6m behind you, weaves left/right checking mirrors, then bump-drafts!
+      if (!travellingSouth && playerOnNorth) {
+        if (dzP < -2 && dzP > -58) {
+          const impatientPeek = dzP > -18 ? Math.sin(nowMs * 0.0068 + v.aiSwerveDir) * 1.7 : 0;
+          targetX = THREE.MathUtils.clamp(p.x + impatientPeek, 2.4, 15.4);
+          // Surge hard to close the gap right onto your rear bumper
+          targetSpeed = dzP > -10 ? pSpeed + 7.5 : Math.max(36, pSpeed + 18);
+          if (dzP > -15) v.visual.setHazardLights(Math.floor(nowMs * 0.011) % 2 === 0);
+        } else if (dzP >= -2) {
+          // Already passed you -> pull out aggressively to cut back in
+          targetX = p.x + (p.x > 8.4 ? -4.1 : 4.1);
+          targetSpeed = Math.max(26, pSpeed - 4);
+        }
+      }
+    } else if (v.aiRole === 'rammer') {
+      // Door-to-door squeeze & PIT maneuver: boxes you beside guardrail/median, then slams across the line!
+      if (!travellingSouth && playerOnNorth && Math.abs(dzP) < 42) {
+        if (Math.abs(dzP) < 12) {
+          // Hard door-to-door shove — whips sharp into rear quarter if player pulls ahead!
+          const pitAngleBoost = dzP < -1.2 ? 0.48 : 0.38;
+          targetX = p.x;
+          steerBias = Math.sign(p.x - v.x) * pitAngleBoost;
+          targetSpeed = pSpeed + (dzP < -1.2 ? 4.5 : 1.5);
+        } else {
+          // Aggressively pull alongside in the adjacent lane to trap you
+          targetX = p.x + (p.x > 8.4 ? -3.9 : 3.9);
+          targetSpeed = Math.max(30, pSpeed + (dzP < 0 ? 15 : -8));
+        }
+      } else {
+        targetX = lanes[Math.floor((Math.abs(Math.sin(nowMs * 0.0008 + v.aiTimer)) * lanes.length)) % lanes.length];
+      }
+    } else if (v.aiRole === 'brakechecker') {
+      // Road-rage brake-check: jumps in front, flashes fake brake tap to bait, then SLAMS 100% ABS brakes + tire smoke!
+      if (!travellingSouth && playerOnNorth && dzP > 4 && dzP < 65) {
+        targetX = THREE.MathUtils.clamp(p.x + p.vx * 0.22, 2.5, 15.2);
+        if (dzP < 32 && Math.abs(dxP) < 4.0) {
+          // Real dashcam brake-check pulse: hard slam -> brief release -> slam again
+          const cycle = (nowMs * 0.001 + v.aiSwerveDir) % 1.4;
+          if (cycle < 1.0) {
+            slamBrake = true;
+            v.aiBrakeCheckActive = true;
+            targetSpeed = 2;
+            v.visual.setHazardLights(Math.floor(nowMs * 0.012) % 2 === 0);
+          } else {
+            targetSpeed = Math.max(12, pSpeed * 0.5);
+          }
+        } else if (dzP < 48 && Math.abs(dxP) < 5.0) {
+          fakeBrakeTap = Math.sin(nowMs * 0.016) > 0.2;
+          targetSpeed = Math.max(20, pSpeed - 4);
+        } else {
+          targetSpeed = Math.max(24, pSpeed - 2);
+        }
+      } else if (!travellingSouth) {
+        targetX = playerOnNorth ? p.x : MOTORWAY_LANES_NORTH[1];
+      }
+    } else if (v.aiRole === 'swerver') {
+      // Panic over-correction ("fishtail"): whips violently left-right across 2 lanes with handbrake kicks + smoke!
+      if (!travellingSouth && playerOnNorth && dzP > -2 && dzP < 48) {
+        const panicWave = Math.sin(nowMs * 0.0092 + v.aiSwerveDir);
+        targetX = THREE.MathUtils.clamp(p.x + panicWave * 4.8, 2.4, 15.4);
+        steerBias = Math.sign(panicWave) * 0.40;
+        if (Math.abs(panicWave) > 0.78 && speed > 16) {
+          panicHandbrake = true;
+          v.visual.setHazardLights(Math.floor(nowMs * 0.011) % 2 === 0);
+        }
+      } else if (Math.abs(v.aiTimer) < 0.12) {
+        v.aiTargetLaneX = lanes[Math.floor(Math.random() * lanes.length)];
+      }
+    } else if (v.aiRole === 'weaver') {
+      // "No-hesi" high-speed gap-squeezer: rockets past cutting inches off your front bumper!
+      const closePass = !travellingSouth && playerOnNorth && dzP > -34 && dzP < 24;
+      if (closePass) {
+        const cutAcross = dzP > -4 ? p.x : p.x + v.aiSwerveDir * 3.8;
+        targetX = THREE.MathUtils.clamp(cutAcross, 2.4, 15.4);
+        steerBias = Math.sign(targetX - v.x) * 0.42;
+        targetSpeed = Math.max(44, pSpeed + 17);
+      } else {
+        const wave = Math.sin(nowMs * 0.0056 + v.aiDesiredSpeed * 0.5);
+        targetX = (travellingSouth ? -8.4 : 8.4) + wave * 5.6;
+        targetSpeed = 39 + Math.cos(nowMs * 0.0028) * 12;
+      }
+    } else if (v.aiRole === 'blocker') {
+      // Rolling roadblock / mirror-blocker: aggressively matches every lane change while slowing down!
+      if (!travellingSouth && playerOnNorth && dzP > 4 && dzP < 76) {
+        targetX = THREE.MathUtils.clamp(p.x + p.vx * 0.46, 2.4, 15.4);
+        steerBias = Math.sign(targetX - v.x) * 0.32;
+        targetSpeed = Math.min(25, Math.max(11, pSpeed - 10));
+        if (Math.abs(dxP) < 3.4 && dzP < 24) fakeBrakeTap = true;
+      } else {
+        targetX = travellingSouth ? MOTORWAY_LANES_SOUTH[1] : MOTORWAY_LANES_NORTH[1];
+      }
+    }
+
+    // Clamp away from guardrails and solid concrete median so AI doesn't endlessly grind walls
+    targetX = THREE.MathUtils.clamp(targetX, minX, maxX);
+    if (v.aiOncomingSide && v.x < -15.4) targetX = -11.5;
+    if (!v.aiOncomingSide && v.x > 15.4) targetX = 11.5;
+    if (!v.aiOncomingSide && v.x < 2.1) targetX = 5.4;
+
+    // Actively dodge fellow AI cars & avoid rear-ending / head-oning teammates!
+    const safe = this.applyMotorwayAiAvoidance(v, targetX, targetSpeed, travellingSouth, minX, maxX);
+    targetX = safe.x;
+    targetSpeed = safe.speed;
+    if (safe.slamBrake) slamBrake = true;
+    if (safe.steerBias !== 0) steerBias = safe.steerBias;
+
+    // Emit crisp white tire-lockup smoke during ABS brake-checks & panic fishtails (rate-limited for Chromebooks)
+    if ((slamBrake && v.aiBrakeCheckActive && speed > 10) || panicHandbrake) {
+      if (Math.random() < 0.24) {
+        this.vfx.emitPuff(
+          'smoke',
+          v.x + (Math.random() - 0.5) * 1.35,
+          v.y - v.spec.cgHeight + 0.25,
+          v.z + (Math.random() - 0.5) * 1.35,
+          -v.vx * 0.14,
+          0.65 + Math.random() * 0.45,
+          -v.vz * 0.14,
+          0.55,
+          2.6,
+          0.65,
+          0xe9edf2
+        );
+      }
+    }
+
+    const dirHeading = travellingSouth ? Math.PI : 0;
+    const errX = targetX - v.x;
+    // Snappy dashcam lane-whip gain (replaces sluggish 0.082 highway cruise merging)
+    const steerAngleGoal = travellingSouth
+      ? THREE.MathUtils.clamp(errX * 0.14, -0.62, 0.62)
+      : THREE.MathUtils.clamp(-errX * 0.14, -0.62, 0.62);
+    const desiredYaw = dirHeading + steerAngleGoal;
+    let dYaw = desiredYaw - v.yaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+
+    const throttle = slamBrake ? 0 : speed < targetSpeed ? (v.aiRole === 'weaver' || v.aiRole === 'tailgater' || v.aiRole === 'cutoff' ? 1.0 : 0.96) : 0.24;
+    const brake = slamBrake ? 1.0 : fakeBrakeTap ? 0.26 : speed > targetSpeed + 6 ? 0.45 : 0;
+    return {
+      throttle,
+      brake,
+      steer: THREE.MathUtils.clamp(-dYaw * 3.05 + steerBias, -1, 1),
+      handbrake: panicHandbrake || (slamBrake && v.aiBrakeCheckActive && speed > 22 && Math.abs(dxP) > 1.8),
+    };
+  }
+
+  private wrapAndRecycleMotorway() {
+    if (this.mapId !== 'motorway') return;
+    const p = this.playerVehicle;
+    // Seamlessly wrap player & camera when reaching either end of the 920m motorway deck
+    let wrapDelta = 0;
+    if (p.z < -MOTORWAY_WRAP_Z) wrapDelta = MOTORWAY_WRAP_Z * 2;
+    else if (p.z > MOTORWAY_WRAP_Z) wrapDelta = -MOTORWAY_WRAP_Z * 2;
+
+    if (wrapDelta !== 0) {
+      p.z += wrapDelta;
+      this.camPos.z += wrapDelta;
+      this.camLook.z += wrapDelta;
+      this.impactCamPoint.z += wrapDelta;
+      for (const tv of this.trafficVehicles) {
+        tv.z += wrapDelta;
+      }
+    }
+
+    // Recycle distant, flipped, or stalled AI traffic smoothly ahead/flanking the player so action never dies!
+    for (let i = 0; i < this.trafficVehicles.length; i++) {
+      const tv = this.trafficVehicles[i];
+      const dz = tv.z - p.z;
+      const tooFarBehind = dz > 140;
+      const tooFarAhead = dz < -250;
+      const deadFar = (tv.engineStalled || tv.flipped) && Math.abs(dz) > 95;
+      if (!tooFarBehind && !tooFarAhead && !deadFar) continue;
+
+      // Keep recycled highway cars going the right way on your carriageway (no wrong-way spawns)
+      const makeWrongWay = false;
+      const oncomingSide = this.trafficMode !== 'mayhem' && Math.random() < 0.25;
+      const lanePool = oncomingSide ? MOTORWAY_LANES_SOUTH : MOTORWAY_LANES_NORTH;
+
+      // Pick a lane & Z slot clear of other AI cars so recycled cars never spawn inside each other
+      let lane = lanePool[Math.floor(Math.random() * lanePool.length)];
+      let nextZ = p.z - (115 + Math.random() * 85);
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const candLane = lanePool[Math.floor(Math.random() * lanePool.length)];
+        const spawnOffset = !makeWrongWay && !oncomingSide && Math.random() < 0.26
+          ? 24 + Math.random() * 20 // right behind player for tailgater / weaver
+          : -(115 + Math.random() * 85); // ahead of player
+        let candZ = p.z + spawnOffset;
+        if (candZ < -MOTORWAY_WRAP_Z + 12) candZ += MOTORWAY_WRAP_Z * 2;
+        if (candZ > MOTORWAY_WRAP_Z - 12) candZ -= MOTORWAY_WRAP_Z * 2;
+
+        let blocked = false;
+        for (let j = 0; j < this.trafficVehicles.length; j++) {
+          const other = this.trafficVehicles[j];
+          if (other === tv) continue;
+          if (Math.abs(other.x - candLane) < 3.6 && Math.abs(other.z - candZ) < 30) {
+            blocked = true;
+            break;
+          }
+        }
+        lane = candLane;
+        nextZ = candZ;
+        if (!blocked) break;
+      }
+
+      tv.x = lane;
+      tv.z = nextZ;
+      tv.y = tv.spec.cgHeight + 0.08;
+      tv.vx = 0;
+      tv.vy = 0;
+      const travellingSouth = makeWrongWay || oncomingSide;
+      tv.yaw = travellingSouth ? Math.PI : 0;
+      tv.yawRate = 0;
+      tv.pitch = 0;
+      tv.pitchVel = 0;
+      tv.roll = 0;
+      tv.rollVel = 0;
+      tv.aiOncomingSide = oncomingSide;
+      tv.aiTargetLaneX = lane;
+      tv.aiBrakeCheckActive = false;
+      const spawnedBehind = nextZ > p.z;
+      const roles: Array<VehicleBody['aiRole']> = spawnedBehind
+        ? ['tailgater', 'weaver', 'rammer']
+        : ['cutoff', 'brakechecker', 'rammer', 'swerver', 'blocker'];
+      tv.aiRole = makeWrongWay ? 'wrongway' : roles[Math.floor(Math.random() * roles.length)];
+      tv.aiDesiredSpeed = makeWrongWay ? 34 + Math.random() * 10 : spawnedBehind ? 40 + Math.random() * 12 : 28 + Math.random() * 14;
+      tv.vz = (travellingSouth ? 1 : -1) * tv.aiDesiredSpeed * 0.78;
+      tv.aiTimer = 3.5 + Math.random() * 3.0;
+      tv.damage = this.emptyDamage();
+      tv.onFire = false;
+      tv.engineStalled = false;
+      tv.flipped = false;
+      tv.wheelToeBend = [0, 0, 0, 0];
+      tv.wheelCamberBend = [0, 0, 0, 0];
+      tv.visual.wheelDetached = [false, false, false, false];
+      tv.visual.resetVisual();
+      tv.visual.setNightLights(false);
+      tv.visual.setHazardLights(false);
+    }
+  }
+
   private stepPhysics(dt: number) {
+    this.wrapAndRecycleMotorway();
     for (let i = 0; i < this.vehicles.length; i++) {
       this.stepVehicle(this.vehicles[i], dt);
     }
@@ -1471,13 +2588,15 @@ export class CrashLabEngine {
     v.z += v.vz * dt;
     v.yaw += v.yawRate * dt;
 
-    if (Math.abs(v.x) > WORLD_BOUND) {
-      v.x = Math.sign(v.x) * WORLD_BOUND;
-      v.vx = -v.vx * 0.25;
-    }
-    if (Math.abs(v.z) > WORLD_BOUND) {
-      v.z = Math.sign(v.z) * WORLD_BOUND;
-      v.vz = -v.vz * 0.25;
+    if (this.mapId !== 'motorway') {
+      if (Math.abs(v.x) > WORLD_BOUND) {
+        v.x = Math.sign(v.x) * WORLD_BOUND;
+        v.vx = -v.vx * 0.25;
+      }
+      if (Math.abs(v.z) > WORLD_BOUND) {
+        v.z = Math.sign(v.z) * WORLD_BOUND;
+        v.vz = -v.vz * 0.25;
+      }
     }
 
     v.driftAngleDeg = speed > 2.2
@@ -1503,7 +2622,10 @@ export class CrashLabEngine {
       const gIdx = Math.min(5, Math.floor(speedNorm * 6));
       v.gearIdx = gIdx + 1;
       v.gear = String(v.gearIdx);
-      if (v.isPlayer && prevG > 0 && v.gearIdx > prevG) this.audio.playGearShift();
+      if (v.isPlayer && prevG > 0 && v.gearIdx > prevG) {
+        this.audio.playGearShift();
+        this.addHapticPulse(0.22, 0.16);
+      }
       const gearLow = gIdx / 6;
       const inGear = (speedNorm - gearLow) / (1 / 6);
       v.rpmRatio = THREE.MathUtils.damp(v.rpmRatio, THREE.MathUtils.clamp(0.24 + inGear * 0.72 + ctrl.throttle * 0.06, 0.14, 0.99), 10, dt);
@@ -1522,6 +2644,7 @@ export class CrashLabEngine {
           this.vfx.emitPuff('smoke', hx + (Math.random() - 0.5) * 0.6, v.y + 0.75, hz + (Math.random() - 0.5) * 0.6, v.vx * 0.1 + (Math.random() - 0.5) * 0.7, 2.2 + Math.random() * 1.4, v.vz * 0.1 + (Math.random() - 0.5) * 0.7, 1.05, 3.2, 2.4, 0x1e1f22);
           this.vfx.emitPuff('fire', hx + (Math.random() - 0.5) * 0.5, v.y + 0.42, hz + (Math.random() - 0.5) * 0.5, v.vx * 0.08 + (Math.random() - 0.5) * 0.45, 2.4 + Math.random() * 1.6, v.vz * 0.08 + (Math.random() - 0.5) * 0.45, 0.85, 0.95, 0.45, Math.random() < 0.38 ? 0xffe46b : 0xff6b1a);
           if (Math.random() < 0.35) this.vfx.emitSparks(hx, v.y + 0.5, hz, 2, v.vx * 0.1, 4.5, v.vz * 0.1, 5.5);
+          v.visual.fireLight.visible = true;
           v.visual.fireLight.intensity = 6 + Math.random() * 9;
           v.visual.scorchFront(0.015);
         } else if (v.damage.engine > 0.52) {
@@ -1531,6 +2654,7 @@ export class CrashLabEngine {
         }
       }
     } else {
+      v.visual.fireLight.visible = false;
       v.visual.fireLight.intensity = 0;
     }
 
@@ -1548,75 +2672,171 @@ export class CrashLabEngine {
         wg.position.y = restWheelY + v.wheelComp[i];
         wg.rotation.y = (i < 2 ? v.steerAngle : 0) + v.wheelToeBend[i];
         wg.rotation.z = v.wheelCamberBend[i];
-        v.visual.wheelSpinGroups[i].rotation.x = v.wheelSpin;
+        v.visual.wheelSpinGroups[i].rotation.x = -v.wheelSpin;
       }
     }
     for (const extra of v.visual.extraRearSpinGroups) {
-      extra.rotation.x = v.wheelSpin;
+      extra.rotation.x = -v.wheelSpin;
+    }
+    if (v.visual.syncFromPhysics) {
+      v.visual.syncFromPhysics(
+        v.wheelComp,
+        v.steerAngle,
+        v.wheelSpin,
+        v.wheelToeBend,
+        v.wheelCamberBend,
+        v.visual.wheelDetached
+      );
     }
     v.visual.setBrakeLights(ctrl.brake > 0.05 && !isReversing, isReversing);
   }
 
-  private resolveStaticCollisions(v: VehicleBody) {
-    const hw = v.spec.width * 0.5;
-    const hl = v.spec.length * 0.5;
-    const cosY = Math.cos(v.yaw);
-    const sinY = Math.sin(v.yaw);
-    const fwdX = -sinY;
-    const fwdZ = -cosY;
-    const rightX = cosY;
-    const rightZ = -sinY;
+  private computeObbSat2D(
+    ax: number, az: number, ahw: number, ahl: number, aYaw: number,
+    bx: number, bz: number, bhw: number, bhl: number, bYaw: number,
+    out: { overlap: number; nx: number; nz: number; hitWx: number; hitWz: number }
+  ): boolean {
+    const aRx = Math.cos(aYaw), aRz = -Math.sin(aYaw);
+    const aZx = Math.sin(aYaw), aZz = Math.cos(aYaw);
+    const bRx = Math.cos(bYaw), bRz = -Math.sin(bYaw);
+    const bZx = Math.sin(bYaw), bZz = Math.cos(bYaw);
 
-    const samplePts: Array<[number, number]> = [
-      [-hw * 0.92, -hl * 0.94], [0, -hl], [hw * 0.92, -hl * 0.94],
-      [-hw, 0], [hw, 0],
-      [-hw * 0.92, hl * 0.94], [0, hl], [hw * 0.92, hl * 0.94],
-    ];
+    const dx = bx - ax;
+    const dz = bz - az;
+
+    let minOverlap = Infinity;
+    let bestNx = 0;
+    let bestNz = 0;
+    let refIsA = true;
+
+    const axesX = this._satAxesX;
+    const axesZ = this._satAxesZ;
+    const axesRefA = this._satAxesRefA;
+    axesX[0] = aRx; axesZ[0] = aRz; axesRefA[0] = true;
+    axesX[1] = aZx; axesZ[1] = aZz; axesRefA[1] = true;
+    axesX[2] = bRx; axesZ[2] = bRz; axesRefA[2] = false;
+    axesX[3] = bZx; axesZ[3] = bZz; axesRefA[3] = false;
+
+    for (let i = 0; i < 4; i++) {
+      const ux = axesX[i];
+      const uz = axesZ[i];
+      const rA = ahw * Math.abs(ux * aRx + uz * aRz) + ahl * Math.abs(ux * aZx + uz * aZz);
+      const rB = bhw * Math.abs(ux * bRx + uz * bRz) + bhl * Math.abs(ux * bZx + uz * bZz);
+      const proj = dx * ux + dz * uz;
+      const ov = rA + rB - Math.abs(proj);
+      if (ov <= 0) return false;
+      if (ov < minOverlap) {
+        minOverlap = ov;
+        const sign = proj >= 0 ? 1 : -1;
+        bestNx = ux * sign;
+        bestNz = uz * sign;
+        refIsA = axesRefA[i];
+      }
+    }
+
+    // Find exact incident support corner(s) projected along contact normal (bestNx, bestNz)
+    let sumX = 0;
+    let sumZ = 0;
+    let count = 0;
+    const tol = 0.08;
+    const dots = this._satDots;
+    const cxs = this._satCxs;
+    const czs = this._satCzs;
+
+    if (refIsA) {
+      // Incident is B: find B corner(s) with MIN dot(corner, bestN)
+      let minDot = Infinity;
+      let idx = 0;
+      for (let sx = -1; sx <= 1; sx += 2) {
+        for (let sz = -1; sz <= 1; sz += 2) {
+          const cx = bx + bRx * (sx * bhw) + bZx * (sz * bhl);
+          const cz = bz + bRz * (sx * bhw) + bZz * (sz * bhl);
+          const d = cx * bestNx + cz * bestNz;
+          cxs[idx] = cx;
+          czs[idx] = cz;
+          dots[idx] = d;
+          if (d < minDot) minDot = d;
+          idx++;
+        }
+      }
+      for (let i = 0; i < 4; i++) {
+        if (dots[i] <= minDot + tol) {
+          sumX += cxs[i];
+          sumZ += czs[i];
+          count++;
+        }
+      }
+      let px = sumX / count;
+      let pz = sumZ / count;
+      // Clamp onto reference box A so wide walls/cars produce contact right on the overlapping face
+      const relX = px - ax;
+      const relZ = pz - az;
+      const lx = THREE.MathUtils.clamp(relX * aRx + relZ * aRz, -ahw, ahw);
+      const lz = THREE.MathUtils.clamp(relX * aZx + relZ * aZz, -ahl, ahl);
+      px = ax + aRx * lx + aZx * lz;
+      pz = az + aRz * lx + aZz * lz;
+      out.hitWx = px;
+      out.hitWz = pz;
+    } else {
+      // Incident is A: find A corner(s) with MAX dot(corner, bestN)
+      let maxDot = -Infinity;
+      let idx = 0;
+      for (let sx = -1; sx <= 1; sx += 2) {
+        for (let sz = -1; sz <= 1; sz += 2) {
+          const cx = ax + aRx * (sx * ahw) + aZx * (sz * ahl);
+          const cz = az + aRz * (sx * ahw) + aZz * (sz * ahl);
+          const d = cx * bestNx + cz * bestNz;
+          cxs[idx] = cx;
+          czs[idx] = cz;
+          dots[idx] = d;
+          if (d > maxDot) maxDot = d;
+          idx++;
+        }
+      }
+      for (let i = 0; i < 4; i++) {
+        if (dots[i] >= maxDot - tol) {
+          sumX += cxs[i];
+          sumZ += czs[i];
+          count++;
+        }
+      }
+      let px = sumX / count;
+      let pz = sumZ / count;
+      // Clamp onto reference box B
+      const relX = px - bx;
+      const relZ = pz - bz;
+      const lx = THREE.MathUtils.clamp(relX * bRx + relZ * bRz, -bhw, bhw);
+      const lz = THREE.MathUtils.clamp(relX * bZx + relZ * bZz, -bhl, bhl);
+      px = bx + bRx * lx + bZx * lz;
+      pz = bz + bRz * lx + bZz * lz;
+      out.hitWx = px;
+      out.hitWz = pz;
+    }
+
+    out.overlap = minOverlap;
+    out.nx = bestNx;
+    out.nz = bestNz;
+    return true;
+  }
+
+  private resolveStaticCollisions(v: VehicleBody) {
+    // Tight physical body bounds (slightly inset so mirrors/wingtips don't cause phantom hits)
+    const hw = v.spec.width * 0.47;
+    const hl = v.spec.length * 0.485;
+    const sat = this._sat;
 
     const cols = this.world.colliders;
     for (let c = 0; c < cols.length; c++) {
       const col = cols[c];
-      if (v.y - v.spec.cgHeight > col.cy + col.hy + 0.1) continue;
+      if (v.y - v.spec.cgHeight > col.cy + col.hy + 0.05) continue;
       if (col.kind === 'pillar' || col.kind === 'bollard') {
-        this.resolvePillarCollision(v, col, samplePts, fwdX, fwdZ, rightX, rightZ);
+        this.resolvePillarCollision(v, col, hw, hl);
         continue;
       }
-      const cCos = Math.cos(-col.rotY);
-      const cSin = Math.sin(-col.rotY);
-      let deepest = 0;
-      let hitWx = 0;
-      let hitWz = 0;
-      let hitNx = 0;
-      let hitNz = 0;
 
-      for (let p = 0; p < samplePts.length; p++) {
-        const lx = samplePts[p][0];
-        const lz = samplePts[p][1];
-        const wx = v.x + lx * rightX + lz * (-fwdX);
-        const wz = v.z + lx * rightZ + lz * (-fwdZ);
-        const dx = wx - col.cx;
-        const dz = wz - col.cz;
-        const bx = dx * cCos - dz * cSin;
-        const bz = dx * cSin + dz * cCos;
-        if (Math.abs(bx) < col.hx && Math.abs(bz) < col.hz) {
-          const penX = col.hx - Math.abs(bx);
-          const penZ = col.hz - Math.abs(bz);
-          const pen = Math.min(penX, penZ);
-          if (pen > deepest) {
-            deepest = pen;
-            hitWx = wx;
-            hitWz = wz;
-            const nbx = penX < penZ ? Math.sign(bx) : 0;
-            const nbz = penX < penZ ? 0 : Math.sign(bz);
-            const wCos = Math.cos(col.rotY);
-            const wSin = Math.sin(col.rotY);
-            hitNx = nbx * wCos - nbz * wSin;
-            hitNz = nbx * wSin + nbz * wCos;
-          }
-        }
-      }
-      if (deepest > 0) {
-        this.applyWallImpulseAndCrumple(v, hitWx, hitWz, hitNx, hitNz, deepest, col.restitution, col.friction);
+      if (this.computeObbSat2D(v.x, v.z, hw, hl, v.yaw, col.cx, col.cz, col.hx, col.hz, col.rotY, sat)) {
+        // sat.nx/nz points from vehicle -> wall; negate so normal pushes vehicle out of wall
+        this.applyWallImpulseAndCrumple(v, sat.hitWx, sat.hitWz, -sat.nx, -sat.nz, sat.overlap, col.restitution, col.friction);
       }
     }
   }
@@ -1624,35 +2844,59 @@ export class CrashLabEngine {
   private resolvePillarCollision(
     v: VehicleBody,
     col: StaticBoxCollider,
-    samplePts: Array<[number, number]>,
-    fwdX: number,
-    fwdZ: number,
-    rightX: number,
-    rightZ: number
+    hw: number,
+    hl: number
   ) {
     const rad = col.hx;
-    const dx = v.x - col.cx;
-    const dz = v.z - col.cz;
-    const maxR = Math.hypot(v.spec.width, v.spec.length) * 0.5 + rad;
+    const dx = col.cx - v.x;
+    const dz = col.cz - v.z;
+    const maxR = Math.hypot(hw, hl) + rad;
     if (dx * dx + dz * dz > maxR * maxR) return;
 
-    let bestDist = Infinity;
-    let hitWx = 0;
-    let hitWz = 0;
-    for (let p = 0; p < samplePts.length; p++) {
-      const wx = v.x + samplePts[p][0] * rightX + samplePts[p][1] * (-fwdX);
-      const wz = v.z + samplePts[p][0] * rightZ + samplePts[p][1] * (-fwdZ);
-      const d = Math.hypot(wx - col.cx, wz - col.cz);
-      if (d < bestDist) {
-        bestDist = d;
-        hitWx = wx;
-        hitWz = wz;
+    // Exact OBB-vs-circle test in vehicle-local space (zero invisible padding!)
+    const rightX = Math.cos(v.yaw);
+    const rightZ = -Math.sin(v.yaw);
+    const backX = Math.sin(v.yaw);
+    const backZ = Math.cos(v.yaw);
+    const localCx = dx * rightX + dz * rightZ;
+    const localCz = dx * backX + dz * backZ;
+
+    const clampedX = THREE.MathUtils.clamp(localCx, -hw, hw);
+    const clampedZ = THREE.MathUtils.clamp(localCz, -hl, hl);
+    const diffX = clampedX - localCx;
+    const diffZ = clampedZ - localCz;
+    const distSq = diffX * diffX + diffZ * diffZ;
+    if (distSq >= rad * rad) return;
+
+    const dist = Math.sqrt(distSq);
+    let hitNx: number;
+    let hitNz: number;
+    let pen: number;
+    if (dist > 1e-4) {
+      const nLocalX = diffX / dist;
+      const nLocalZ = diffZ / dist;
+      hitNx = nLocalX * rightX + nLocalZ * backX;
+      hitNz = nLocalX * rightZ + nLocalZ * backZ;
+      pen = rad - dist;
+    } else {
+      // Center of pillar is deep inside box: push out along nearest face
+      const dX = hw - Math.abs(localCx);
+      const dZ = hl - Math.abs(localCz);
+      if (dX < dZ) {
+        const s = localCx >= 0 ? -1 : 1;
+        hitNx = rightX * s;
+        hitNz = rightZ * s;
+        pen = dX + rad;
+      } else {
+        const s = localCz >= 0 ? -1 : 1;
+        hitNx = backX * s;
+        hitNz = backZ * s;
+        pen = dZ + rad;
       }
     }
-    const pen = rad + 0.35 - bestDist;
-    if (pen <= 0) return;
-    const hitNx = (hitWx - col.cx) / (bestDist || 0.001);
-    const hitNz = (hitWz - col.cz) / (bestDist || 0.001);
+
+    const hitWx = v.x + clampedX * rightX + clampedZ * backX;
+    const hitWz = v.z + clampedX * rightZ + clampedZ * backZ;
     this.applyWallImpulseAndCrumple(v, hitWx, hitWz, hitNx, hitNz, pen, col.restitution, col.friction);
   }
 
@@ -1675,10 +2919,13 @@ export class CrashLabEngine {
     const vn = vpX * hitNx + vpZ * hitNz;
     if (vn >= 0) return;
 
+    const impactSpeed = -vn;
+    // Realistic polyurethane bumper elasticity on light low-speed taps (< 4.5 m/s / 16 km/h)
+    const effRestitution = impactSpeed < 4.5 ? Math.max(restitution, 0.34) : restitution;
     const inertia = (v.spec.mass * (v.spec.length ** 2 + v.spec.width ** 2)) / 10.5;
     const rCrossN = rx * hitNz - rz * hitNx;
     const invEffMass = 1 / v.spec.mass + (rCrossN * rCrossN) / inertia;
-    const jn = (-(1 + restitution) * vn) / invEffMass;
+    const jn = (-(1 + effRestitution) * vn) / invEffMass;
     v.vx += (jn * hitNx) / v.spec.mass;
     v.vz += (jn * hitNz) / v.spec.mass;
     v.yawRate += (-rCrossN * jn) / inertia;
@@ -1690,23 +2937,18 @@ export class CrashLabEngine {
     v.vx += (jt * tx) / v.spec.mass;
     v.vz += (jt * tz) / v.spec.mass;
 
-    const impactSpeed = -vn;
     const scrapeSpeed = Math.abs(vt);
 
-    if (scrapeSpeed > 3.5) {
+    if (scrapeSpeed > 1.2) {
       if (v.isPlayer) {
         this.scrapeIntensity = Math.max(this.scrapeIntensity, Math.min(1, scrapeSpeed / 18));
-        const now = performance.now();
-        if (now - this.lastScrapeRumbleAt > 70) {
-          this.lastScrapeRumbleAt = now;
-          const buzz = THREE.MathUtils.clamp(scrapeSpeed / 22, 0.14, 0.68);
-          this.triggerRumble(buzz * 0.30, buzz, 75);
-        }
+        this.lastScrapeRumbleAt = performance.now();
       }
-      this.vfx.emitSparks(hitWx, v.y + 0.05, hitWz, 5, v.vx * 0.4, 2.2, v.vz * 0.4, 11);
+      const grazeSparks = scrapeSpeed > 3.5 ? 5 : 2;
+      this.vfx.emitSparks(hitWx, v.y + 0.08, hitWz, grazeSparks, v.vx * 0.4, 1.8, v.vz * 0.4, 8 + Math.min(6, scrapeSpeed * 0.35));
     }
 
-    if (impactSpeed > 1.8 || scrapeSpeed > 8.5) {
+    if (impactSpeed > 0.45 || scrapeSpeed > 1.4) {
       const cosY = Math.cos(v.yaw);
       const sinY = Math.sin(v.yaw);
       const fwdX = -sinY;
@@ -1721,22 +2963,27 @@ export class CrashLabEngine {
   }
 
   private resolveVehiclePairCollision(a: VehicleBody, b: VehicleBody) {
+    // Vertical separation check so airborne cars can jump cleanly over parked vehicles
+    if (Math.abs(a.y - b.y) > (a.spec.height + b.spec.height) * 0.46) return;
+
     const rA = Math.hypot(a.spec.width, a.spec.length) * 0.5;
     const rB = Math.hypot(b.spec.width, b.spec.length) * 0.5;
     const dx = b.x - a.x;
     const dz = b.z - a.z;
-    const distSq = dx * dx + dz * dz;
-    if (distSq > (rA + rB) * (rA + rB)) return;
+    if (dx * dx + dz * dz > (rA + rB) * (rA + rB)) return;
 
-    const dist = Math.sqrt(distSq) || 0.001;
-    const nx = dx / dist;
-    const nz = dz / dist;
-    const projA = Math.abs(nx * Math.cos(a.yaw) + nz * -Math.sin(a.yaw)) * (a.spec.width * 0.5) + Math.abs(nx * -Math.sin(a.yaw) + nz * -Math.cos(a.yaw)) * (a.spec.length * 0.5);
-    const projB = Math.abs(nx * Math.cos(b.yaw) + nz * -Math.sin(b.yaw)) * (b.spec.width * 0.5) + Math.abs(nx * -Math.sin(b.yaw) + nz * -Math.cos(b.yaw)) * (b.spec.length * 0.5);
+    const sat = this._sat;
+    if (
+      !this.computeObbSat2D(
+        a.x, a.z, a.spec.width * 0.47, a.spec.length * 0.485, a.yaw,
+        b.x, b.z, b.spec.width * 0.47, b.spec.length * 0.485, b.yaw,
+        sat
+      )
+    ) {
+      return;
+    }
 
-    const overlap = projA + projB - dist;
-    if (overlap <= 0) return;
-
+    const { overlap, nx, nz, hitWx, hitWz } = sat;
     const totalMass = a.spec.mass + b.spec.mass;
     const shareA = b.spec.mass / totalMass;
     const shareB = a.spec.mass / totalMass;
@@ -1745,8 +2992,6 @@ export class CrashLabEngine {
     b.x += nx * overlap * shareB;
     b.z += nz * overlap * shareB;
 
-    const hitWx = a.x + nx * projA;
-    const hitWz = a.z + nz * projA;
     const rAx = hitWx - a.x;
     const rAz = hitWz - a.z;
     const rBx = hitWx - b.x;
@@ -1756,12 +3001,15 @@ export class CrashLabEngine {
     const vn = relVx * nx + relVz * nz;
     if (vn >= 0) return;
 
+    const impactSpeed = -vn;
+    // Realistic bumper rebound on light vehicle-to-vehicle taps so cars visibly bounce apart
+    const effRestitution = impactSpeed < 4.5 ? 0.36 : 0.16;
     const iA = (a.spec.mass * (a.spec.length ** 2 + a.spec.width ** 2)) / 10.5;
     const iB = (b.spec.mass * (b.spec.length ** 2 + b.spec.width ** 2)) / 10.5;
     const rACrossN = rAx * nz - rAz * nx;
     const rBCrossN = rBx * nz - rBz * nx;
     const invMassSum = 1 / a.spec.mass + 1 / b.spec.mass + (rACrossN ** 2) / iA + (rBCrossN ** 2) / iB;
-    const j = (-(1 + 0.16) * vn) / invMassSum;
+    const j = (-(1 + effRestitution) * vn) / invMassSum;
 
     a.vx -= (j * nx) / a.spec.mass;
     a.vz -= (j * nz) / a.spec.mass;
@@ -1773,10 +3021,10 @@ export class CrashLabEngine {
     const tx = -nz;
     const tz = nx;
     const vt = relVx * tx + relVz * tz;
-    const impactSpeed = -vn;
-    if (impactSpeed > 1.8) {
-      this.deformCarFromWorldHit(a, hitWx, hitWz, -nx, -nz, impactSpeed * (0.45 + shareA * 0.9), Math.abs(vt), tx, tz);
-      this.deformCarFromWorldHit(b, hitWx, hitWz, nx, nz, impactSpeed * (0.45 + shareB * 0.9), Math.abs(vt), tx, tz);
+    const scrapeSpeed = Math.abs(vt);
+    if (impactSpeed > 0.45 || scrapeSpeed > 1.6) {
+      this.deformCarFromWorldHit(a, hitWx, hitWz, -nx, -nz, impactSpeed * (0.45 + shareA * 0.9), scrapeSpeed, tx, tz);
+      this.deformCarFromWorldHit(b, hitWx, hitWz, nx, nz, impactSpeed * (0.45 + shareB * 0.9), scrapeSpeed, tx, tz);
     }
   }
 
@@ -1815,10 +3063,13 @@ export class CrashLabEngine {
     hitWx?: number,
     hitWz?: number
   ) {
-    const normSpeed = THREE.MathUtils.clamp(impactSpeed / 26, 0.04, 1.35);
-    const scrapeStrength = THREE.MathUtils.clamp((scrapeSpeed - 6) / 38, 0, 0.24);
-    const strength = normSpeed * 0.38;
-    const radius = 1.05 + normSpeed * 0.95;
+    const normSpeed = THREE.MathUtils.clamp(impactSpeed / 24, 0.03, 1.35);
+    const scrapeStrength = THREE.MathUtils.clamp((scrapeSpeed - 1.2) / 28, 0, 0.28);
+    // Boost light-impact dent curve slightly so 5-15 km/h taps visibly crease bumpers/fenders
+    const strength = impactSpeed > 0.45
+      ? Math.max(normSpeed * 0.42, 0.042 + normSpeed * 0.26)
+      : scrapeStrength * 0.08;
+    const radius = 0.85 + normSpeed * 1.15;
     const hl = v.spec.length * 0.5;
     const hw = v.spec.width * 0.5;
 
@@ -1874,6 +3125,10 @@ export class CrashLabEngine {
           v.visual.detachedFlags.wheels[i] = true;
           v.visual.wheelGroups[i].visible = false;
           this.audio.playWheelSnap();
+          if (v.isPlayer) {
+            this.triggerRumble(0.95, 1.0, 220);
+            this.triggerRumble(0.55, 0.68, 120, 140);
+          }
           const tireGeo = new THREE.CylinderGeometry(v.spec.wheelRadius, v.spec.wheelRadius, v.spec.wheelWidth, 16);
           tireGeo.rotateZ(Math.PI / 2);
           const tireMat = new THREE.MeshStandardMaterial({ color: 0x1a1d22, roughness: 0.84, metalness: 0.15 });
@@ -1912,53 +3167,102 @@ export class CrashLabEngine {
     if (v.damage.right > 0.66 && !v.visual.detachedFlags.doorR) detach('doorR', v.visual.doorRMesh, 4.8, 10, 0.26);
     if (v.damage.rear > 0.68 && v.visual.spoilerMesh && !v.visual.detachedFlags.spoiler) detach('spoiler', v.visual.spoilerMesh, 7.2, 8, 0.18);
 
-    // VFX bursts
-    const sparkCount = Math.min(120, Math.floor(18 + impactSpeed * 3.4));
-    this.vfx.emitSparks(wx, v.y + 0.18, wz, sparkCount, v.vx * 0.32, 3.8, v.vz * 0.32, 18 + Math.min(12, impactSpeed * 0.4));
+    // VFX bursts (subtle sparks & paint chips even on light scuffs/taps!)
+    if (impactSpeed > 0.8 || scrapeSpeed > 1.5) {
+      const sparkCount = Math.min(120, Math.max(3, Math.floor(3 + impactSpeed * 3.2 + scrapeSpeed * 0.45)));
+      this.vfx.emitSparks(wx, v.y + 0.18, wz, sparkCount, v.vx * 0.32, 3.0 + Math.min(1.5, impactSpeed * 0.1), v.vz * 0.32, 10 + Math.min(20, impactSpeed * 0.65));
+    }
     if (impactSpeed > 6.5) this.vfx.emitCrashBlast(wx, v.y, wz, normSpeed);
+    if (impactSpeed > 1.8 || scrapeSpeed > 2.8) {
+      const chipCount = Math.min(11, Math.max(2, Math.floor(impactSpeed * 0.38 + scrapeSpeed * 0.18)));
+      this.vfx.spawnPaintScrapBurst(wx, v.y + 0.32, wz, v.spec.paintColor, chipCount, v.vx * 0.28, 2.5, v.vz * 0.28);
+    }
     if (impactSpeed > 8.5) {
       this.vfx.emitGlass(wx, v.y + 0.65, wz, Math.min(46, Math.floor(impactSpeed * 1.45)), v.vx * 0.3, 4.0, v.vz * 0.3);
-      this.vfx.spawnPaintScrapBurst(wx, v.y + 0.32, wz, v.spec.paintColor, Math.min(11, Math.floor(impactSpeed * 0.38)), v.vx * 0.28, 3.0, v.vz * 0.28);
     }
 
     const gForce = impactSpeed * 2.15;
-    if (v.isPlayer && impactSpeed > 3.2) {
+    const nowMs = performance.now();
+    const isStrongHit = impactSpeed > 3.2;
+    const isLightHit = impactSpeed > 1.0 && nowMs - this.lastLightHudAt > 260;
+    if (v.isPlayer && (isStrongHit || isLightHit)) {
+      if (!isStrongHit) this.lastLightHudAt = nowMs;
       this.impacts++;
       this.lastImpactG = Math.round(gForce * 10) / 10;
       this.lastImpactSpeedKmh = Math.round(impactSpeed * 3.6);
       this.lastImpactZone = zone.toUpperCase();
-      this.lastImpactAt = performance.now();
+      this.lastImpactAt = nowMs;
       if (this.lastImpactG > this.peakG) this.peakG = this.lastImpactG;
       if (this.lastImpactG > this.bestG) {
         this.bestG = this.lastImpactG;
         try { localStorage.setItem('crashlab_best_g', String(this.bestG)); } catch { /* ignore */ }
       }
-      this.camShake = Math.max(this.camShake, Math.min(1.05, impactSpeed * 0.044));
+      this.camShake = Math.max(this.camShake, THREE.MathUtils.clamp(impactSpeed * 0.048, 0.08, 1.05));
       if (impactSpeed > 15 && this.timeScale >= 1) this.hitStopTimer = Math.max(this.hitStopTimer, 0.26);
       if (impactSpeed > 18) this.hazardsOn = true; // realistic auto-hazards after severe crash!
       this.impactCamPoint.set(wx, v.y + 0.3, wz);
       if (this.cameraMode === 'impact' && impactSpeed > 8) this.impactCamTimer = 2.8;
     }
 
-    this.audio.playImpact(Math.min(1.25, impactSpeed / 22), impactSpeed > 12);
-    this.triggerImpactRumble(v, localPt, impactSpeed);
-    v.pitchVel += localDir.z * normSpeed * 3.2;
-    v.rollVel += localDir.x * normSpeed * 3.4;
+    if (impactSpeed > 1.6) {
+      this.audio.playImpact(Math.min(1.25, impactSpeed / 22), impactSpeed > 12);
+    } else if (impactSpeed > 0.45) {
+      const now = performance.now();
+      if (now - this.lastLightImpactAudioAt > 120) {
+        this.lastLightImpactAudioAt = now;
+        this.audio.playImpact(THREE.MathUtils.clamp(impactSpeed / 20, 0.12, 0.24), false);
+      }
+    }
+    if (impactSpeed > 0.8) {
+      this.triggerImpactRumble(v, localPt, impactSpeed);
+    }
+    // Give even light taps a realistic visible suspension rock / weight-transfer jolt
+    const joltScale = impactSpeed > 0.45 ? Math.max(normSpeed, 0.16) : normSpeed;
+    v.pitchVel += localDir.z * joltScale * 3.8;
+    v.rollVel += localDir.x * joltScale * 4.0;
   }
 
   private stepProps(dt: number) {
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i];
       for (const v of this.vehicles) {
+        if (Math.abs(p.y - v.y) >= 1.65) continue;
         const dx = p.x - v.x;
         const dz = p.z - v.z;
-        const hitR = v.spec.width * 0.56 + p.radius;
-        if (dx * dx + dz * dz < hitR * hitR && Math.abs(p.y - v.y) < 1.65) {
-          const d = Math.hypot(dx, dz) || 0.01;
-          const nx = dx / d;
-          const nz = dz / d;
-          p.x += nx * (hitR - d);
-          p.z += nz * (hitR - d);
+        const hw = v.spec.width * 0.47;
+        const hl = v.spec.length * 0.485;
+        const maxR = Math.hypot(hw, hl) + p.radius;
+        if (dx * dx + dz * dz > maxR * maxR) continue;
+
+        const rightX = Math.cos(v.yaw);
+        const rightZ = -Math.sin(v.yaw);
+        const backX = Math.sin(v.yaw);
+        const backZ = Math.cos(v.yaw);
+        const localPx = dx * rightX + dz * rightZ;
+        const localPz = dx * backX + dz * backZ;
+        const clampedX = THREE.MathUtils.clamp(localPx, -hw, hw);
+        const clampedZ = THREE.MathUtils.clamp(localPz, -hl, hl);
+        const diffX = localPx - clampedX;
+        const diffZ = localPz - clampedZ;
+        const distSq = diffX * diffX + diffZ * diffZ;
+        if (distSq < p.radius * p.radius) {
+          const d = Math.sqrt(distSq);
+          let nx: number;
+          let nz: number;
+          let pen: number;
+          if (d > 1e-4) {
+            const nlx = diffX / d;
+            const nlz = diffZ / d;
+            nx = nlx * rightX + nlz * backX;
+            nz = nlx * rightZ + nlz * backZ;
+            pen = p.radius - d;
+          } else {
+            nx = backX * (localPz >= 0 ? 1 : -1);
+            nz = backZ * (localPz >= 0 ? 1 : -1);
+            pen = p.radius + 0.05;
+          }
+          p.x += nx * pen;
+          p.z += nz * pen;
           const vSpd = Math.hypot(v.vx, v.vz);
           const boost = Math.max(3.5, vSpd * 1.25);
           p.vx = v.vx * 0.8 + nx * boost + (Math.random() - 0.5) * 2.5;
@@ -1967,6 +3271,17 @@ export class CrashLabEngine {
           p.wx = (Math.random() - 0.5) * 14;
           p.wz = (Math.random() - 0.5) * 14;
           if (vSpd > 6) this.vfx.emitSparks(p.x, p.y, p.z, 3, p.vx * 0.3, 2, p.vz * 0.3, 7);
+          // Even hitting barrels/crates leaves a light bumper/fender scuff!
+          if (vSpd > 3.5 && p.radius > 0.24) {
+            const now = performance.now();
+            if (now - this.lastPropScratchAt > 140) {
+              this.lastPropScratchAt = now;
+              const localPt = this._v1.set(clampedX, 0.42, clampedZ);
+              const localDir = this._v2.set(-nx * rightX - nz * rightZ, 0.08, -nx * backX - nz * backZ).normalize();
+              v.visual.deformVertexImpact(localPt, localDir, THREE.MathUtils.clamp(vSpd * 0.0028, 0.008, 0.032), 0.55, null);
+              this.vfx.spawnPaintScrapBurst(p.x, v.y + 0.32, p.z, v.spec.paintColor, 2, v.vx * 0.25, 2.2, v.vz * 0.25);
+            }
+          }
         }
       }
       p.vy -= 18 * dt;
@@ -2127,6 +3442,7 @@ export class CrashLabEngine {
       vehicleType: this.currentVehicleType,
       gamepadConnected: this.gamepadConnected,
       gamepadName: this.gamepadName,
+      lowPowerMode: this.lowPowerMode,
     });
   }
 
@@ -2151,6 +3467,9 @@ export class CrashLabEngine {
     this.propDisposables.forEach((d) => d.dispose());
     this.vfx.dispose();
     this.world.dispose();
+    this.sky.dispose();
+    if (this.envRenderTarget) this.envRenderTarget.dispose();
+    this.pmremGenerator.dispose();
     this.textures.dispose();
     this.audio.dispose();
     this.renderer.dispose();

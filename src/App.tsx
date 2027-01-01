@@ -81,6 +81,7 @@ const INITIAL_HUD: HudSnapshot = {
   vehicleType: 'coupe',
   gamepadConnected: false,
   gamepadName: '',
+  lowPowerMode: false,
 };
 
 const SURFACE_LABEL: Record<SurfaceType, string> = {
@@ -93,12 +94,12 @@ const SURFACE_LABEL: Record<SurfaceType, string> = {
 };
 
 const PAINTS = [
-  { name: 'Guards Red', hex: 0xc9312b, css: '#c9312b' },
-  { name: 'Signal Amber', hex: 0xd98a1c, css: '#d98a1c' },
-  { name: 'Rally Blue', hex: 0x1a5fd1, css: '#1a5fd1' },
-  { name: 'Alpine Silver', hex: 0xb8c0c8, css: '#b8c0c8' },
-  { name: 'Forest Green', hex: 0x2f6a45, css: '#2f6a45' },
-  { name: 'Obsidian', hex: 0x1d2128, css: '#1d2128' },
+  { name: 'Oak Green', hex: 0x1b3d28, css: '#1b3d28' },
+  { name: 'Guards Red', hex: 0xd1261f, css: '#d1261f' },
+  { name: 'Code Orange', hex: 0xd95f18, css: '#d95f18' },
+  { name: 'WR Blue Pearl', hex: 0x1557c4, css: '#1557c4' },
+  { name: 'GT Silver', hex: 0xb8c0c8, css: '#b8c0c8' },
+  { name: 'Obsidian Black', hex: 0x1c2026, css: '#1c2026' },
 ];
 
 function loadColor(load: number, dmg: number, detached: boolean): string {
@@ -338,6 +339,20 @@ export default function App() {
           >
             <Megaphone className="w-3.5 h-3.5" />
           </button>
+
+          <button
+            type="button"
+            onClick={() => engineRef.current?.setLowPowerMode(!hud.lowPowerMode)}
+            className={`hud-surface-subtle px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              hud.lowPowerMode
+                ? 'text-emerald-300 border border-emerald-400/40'
+                : 'text-slate-200 hover:text-white'
+            }`}
+            title={hud.lowPowerMode ? 'Fast / Chromebook mode ON (click for High)' : 'High graphics mode ON (click for Fast)'}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>{hud.lowPowerMode ? 'Fast' : 'High'}</span>
+          </button>
         </div>
       </div>
 
@@ -362,7 +377,7 @@ export default function App() {
 
       {/* Slide-out 10-Vehicle Garage Drawer */}
       {garageOpen && (
-        <div className="absolute top-16 left-5 z-30 hud-surface rounded-xl w-[300px] max-h-[70vh] flex flex-col overflow-hidden">
+        <div className="absolute top-16 left-5 z-30 hud-surface rounded-xl w-[320px] max-h-[70vh] flex flex-col overflow-hidden">
           <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Car className="w-4 h-4 text-amber-400" />
@@ -465,6 +480,7 @@ export default function App() {
               {([
                 { id: 'desert', label: 'Desert' },
                 { id: 'grid', label: 'Grid Lab' },
+                { id: 'motorway', label: 'Motorway' },
               ] as Array<{ id: MapId; label: string }>).map((m) => (
                 <button
                   key={m.id}
@@ -487,6 +503,7 @@ export default function App() {
                 { id: 'headon', label: 'Head-On' },
                 { id: 'traffic', label: 'Circuit' },
                 { id: 'pursuit', label: 'Pursuit' },
+                { id: 'mayhem', label: 'Chaos' },
               ] as Array<{ id: TrafficMode; label: string }>).map((m) => (
                 <button
                   key={m.id}

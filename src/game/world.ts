@@ -31,6 +31,11 @@ export interface WorldData {
 
 export const ARENA_HALF = 118;
 export const WORLD_BOUND = 155;
+export const MOTORWAY_HALF_LEN = 460;
+export const MOTORWAY_WRAP_Z = 340;
+export const MOTORWAY_LANES_NORTH = [4.2, 8.4, 12.6] as const;
+export const MOTORWAY_LANES_SOUTH = [-12.6, -8.4, -4.2] as const;
+export const MOTORWAY_MEDIAN_GAPS = [-240, -100, 40, 180] as const;
 
 let activeMap: MapId = 'desert';
 
@@ -132,6 +137,30 @@ export function querySurfaceInfo(x: number, z: number, mapId: MapId = activeMap)
         rollingDrag = 0.008;
       }
     }
+  } else if (mapId === 'motorway') {
+    const ax = Math.abs(x);
+    if (ax <= 14.8) {
+      surface = 'tarmac';
+      friction = 1.22;
+      rollingDrag = 0.010;
+    } else if (ax <= 18.2) {
+      surface = 'gravel';
+      friction = 0.88;
+      rollingDrag = 0.022;
+    } else {
+      surface = 'sand';
+      friction = 0.62;
+      rollingDrag = 0.044;
+      const d = ax - 18.2;
+      height = Math.min(18, Math.pow(d * 0.11, 1.35) * 1.1);
+      const slope = 0.18 * Math.min(1, d / 26);
+      nx = x > 0 ? -slope : slope;
+      const len = Math.hypot(nx, ny, nz);
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    }
+    return { height, nx, ny, nz, surface, friction, rollingDrag };
   } else {
     // Grid Lab traction strips
     const dix = x - (-74);
@@ -235,6 +264,29 @@ function createGridLabTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createMotorwaySignTexture(title: string, subtitle: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#0e5a3a';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = '#eef4f0';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 496, 112);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 40px "Barlow Condensed", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, 256, 48);
+  ctx.fillStyle = '#facc15';
+  ctx.font = 'bold 26px "JetBrains Mono", monospace';
+  ctx.fillText(subtitle, 256, 90);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 'desert'): WorldData {
   activeMap = mapId;
   const group = new THREE.Group();
@@ -251,11 +303,21 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     new THREE.MeshStandardMaterial({
       map: textures.asphaltMap,
       roughnessMap: textures.asphaltRoughness,
-      roughness: 0.92,
+      bumpMap: textures.asphaltBump,
+      bumpScale: 0.035,
+      roughness: 0.90,
       metalness: 0.04,
     })
   );
-  const sandMat = track(new THREE.MeshStandardMaterial({ map: textures.sandMap, roughness: 0.96, metalness: 0 }));
+  const sandMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.sandMap,
+      bumpMap: textures.sandBump,
+      bumpScale: 0.06,
+      roughness: 0.96,
+      metalness: 0,
+    })
+  );
   const gridTex = mapId === 'grid' ? track(createGridLabTexture()) : null;
   const gridMat = gridTex
     ? track(new THREE.MeshStandardMaterial({ map: gridTex, roughness: 0.72, metalness: 0.08 }))
@@ -296,7 +358,15 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
       polygonOffsetUnits: -1,
     })
   );
-  const concreteMat = track(new THREE.MeshStandardMaterial({ map: textures.concreteMap, roughness: 0.86, metalness: 0.02 }));
+  const concreteMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.concreteMap,
+      bumpMap: textures.concreteBump,
+      bumpScale: 0.04,
+      roughness: 0.86,
+      metalness: 0.02,
+    })
+  );
   const hazardMat = track(new THREE.MeshStandardMaterial({ map: textures.hazardMap, roughness: 0.62, metalness: 0.15 }));
   const checkerMat = track(new THREE.MeshStandardMaterial({ map: textures.checkerBoardMap, roughness: 0.55, metalness: 0.05 }));
   const orangeMat = track(new THREE.MeshStandardMaterial({ color: 0xeb7f1a, roughness: 0.42, metalness: 0.12 }));
@@ -352,6 +422,320 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     });
   };
 
+  // ===== Dedicated High-Speed 6-Lane Motorway Map =====
+  if (mapId === 'motorway') {
+    const grassMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0x4c683d,
+        bumpMap: textures.sandBump,
+        bumpScale: 0.08,
+        roughness: 0.96,
+        metalness: 0,
+      })
+    );
+    const mwAsphaltTex = track(textures.asphaltMap.clone());
+    mwAsphaltTex.needsUpdate = true;
+    mwAsphaltTex.wrapS = THREE.RepeatWrapping;
+    mwAsphaltTex.wrapT = THREE.RepeatWrapping;
+    mwAsphaltTex.repeat.set(6, 120);
+    const mwAsphaltBump = track(textures.asphaltBump.clone());
+    mwAsphaltBump.needsUpdate = true;
+    mwAsphaltBump.wrapS = THREE.RepeatWrapping;
+    mwAsphaltBump.wrapT = THREE.RepeatWrapping;
+    mwAsphaltBump.repeat.set(6, 120);
+    const mwRoadMat = track(
+      new THREE.MeshStandardMaterial({
+        map: mwAsphaltTex,
+        bumpMap: mwAsphaltBump,
+        bumpScale: 0.032,
+        roughness: 0.86,
+        metalness: 0.04,
+      })
+    );
+    const shoulderMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b3f45,
+        bumpMap: textures.asphaltBump,
+        bumpScale: 0.05,
+        roughness: 0.92,
+        metalness: 0.02,
+      })
+    );
+    const railMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xaab2bc,
+        roughness: 0.36,
+        metalness: 0.78,
+      })
+    );
+    const darkFoliageMat = track(new THREE.MeshStandardMaterial({ color: 0x2d4e2a, roughness: 0.92 }));
+    const brightFoliageMat = track(new THREE.MeshStandardMaterial({ color: 0x3f6b35, roughness: 0.90 }));
+    const trunkMat = track(new THREE.MeshStandardMaterial({ color: 0x5c422c, roughness: 0.95 }));
+    const catEyeWhiteMat = track(new THREE.MeshBasicMaterial({ color: 0xf4f8ff }));
+    const catEyeAmberMat = track(new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
+    const lampBulbMat = track(new THREE.MeshBasicMaterial({ color: 0xfff2c6 }));
+
+    // Endless green countryside ground with raised rolling embankments on both sides
+    const terrainGeo = track(new THREE.PlaneGeometry(360, MOTORWAY_HALF_LEN * 2 + 240, 48, 48));
+    terrainGeo.rotateX(-Math.PI / 2);
+    const tPos = terrainGeo.attributes.position;
+    for (let i = 0; i < tPos.count; i++) {
+      const x = tPos.getX(i);
+      const z = tPos.getZ(i);
+      const ax = Math.abs(x);
+      if (ax > 18.2) {
+        const d = ax - 18.2;
+        const baseRise = Math.min(18, Math.pow(d * 0.11, 1.35) * 1.1);
+        const undulation = d > 22 ? Math.sin(z * 0.025 + x * 0.04) * Math.min(5, (d - 22) * 0.15) : 0;
+        tPos.setY(i, baseRise + undulation - 0.05);
+      } else {
+        tPos.setY(i, -0.08);
+      }
+    }
+    terrainGeo.computeVertexNormals();
+    const terrain = new THREE.Mesh(terrainGeo, grassMat);
+    terrain.receiveShadow = true;
+    group.add(terrain);
+
+    // Main 6-lane carriageway asphalt deck
+    const roadGeo = track(new THREE.PlaneGeometry(29.8, MOTORWAY_HALF_LEN * 2));
+    roadGeo.rotateX(-Math.PI / 2);
+    const road = new THREE.Mesh(roadGeo, mwRoadMat);
+    road.position.set(0, 0.0, 0);
+    road.receiveShadow = true;
+    group.add(road);
+
+    // Hard shoulders (left & right)
+    const shGeo = track(new THREE.PlaneGeometry(3.6, MOTORWAY_HALF_LEN * 2));
+    shGeo.rotateX(-Math.PI / 2);
+    for (const s of [-1, 1]) {
+      const sh = new THREE.Mesh(shGeo, shoulderMat);
+      sh.position.set(s * 16.6, 0.005, 0);
+      sh.receiveShadow = true;
+      group.add(sh);
+    }
+
+    // Solid white shoulder edge lines & solid amber median lines
+    const edgeGeo = track(new THREE.PlaneGeometry(0.28, MOTORWAY_HALF_LEN * 2));
+    edgeGeo.rotateX(-Math.PI / 2);
+    for (const x of [-14.7, 14.7]) {
+      const ln = new THREE.Mesh(edgeGeo, lineWhiteMat);
+      ln.position.set(x, 0.018, 0);
+      group.add(ln);
+    }
+    for (const x of [-2.1, 2.1]) {
+      const ln = new THREE.Mesh(edgeGeo, lineYellowMat);
+      ln.position.set(x, 0.018, 0);
+      group.add(ln);
+    }
+
+    // Dashed white lane dividers (InstancedMesh for crisp 60fps!)
+    const laneXs = [-10.5, -6.3, 6.3, 10.5];
+    const dashCountPerLane = Math.floor((MOTORWAY_HALF_LEN * 2) / 11);
+    const dashGeo = track(new THREE.PlaneGeometry(0.22, 4.4));
+    dashGeo.rotateX(-Math.PI / 2);
+    const dashInst = new THREE.InstancedMesh(dashGeo, lineWhiteMat, laneXs.length * dashCountPerLane);
+    const studGeo = track(new THREE.BoxGeometry(0.18, 0.04, 0.18));
+    const studInst = new THREE.InstancedMesh(studGeo, catEyeWhiteMat, laneXs.length * dashCountPerLane);
+    const dDummy = new THREE.Object3D();
+    let dIdx = 0;
+    for (const lx of laneXs) {
+      for (let i = 0; i < dashCountPerLane; i++) {
+        const z = -MOTORWAY_HALF_LEN + i * 11 + 4;
+        dDummy.position.set(lx, 0.02, z);
+        dDummy.rotation.set(0, 0, 0);
+        dDummy.updateMatrix();
+        dashInst.setMatrixAt(dIdx, dDummy.matrix);
+        dDummy.position.set(lx, 0.02, z + 5.5);
+        dDummy.updateMatrix();
+        studInst.setMatrixAt(dIdx, dDummy.matrix);
+        dIdx++;
+      }
+    }
+    dashInst.instanceMatrix.needsUpdate = true;
+    studInst.instanceMatrix.needsUpdate = true;
+    group.add(dashInst, studInst);
+
+    // Amber cat's-eye studs along median edges
+    const medStudCount = Math.floor((MOTORWAY_HALF_LEN * 2) / 14);
+    const medStudInst = new THREE.InstancedMesh(studGeo, catEyeAmberMat, medStudCount * 2);
+    let mIdx = 0;
+    for (const mx of [-2.1, 2.1]) {
+      for (let i = 0; i < medStudCount; i++) {
+        dDummy.position.set(mx, 0.02, -MOTORWAY_HALF_LEN + i * 14 + 3);
+        dDummy.rotation.set(0, 0, 0);
+        dDummy.updateMatrix();
+        medStudInst.setMatrixAt(mIdx++, dDummy.matrix);
+      }
+    }
+    medStudInst.instanceMatrix.needsUpdate = true;
+    group.add(medStudInst);
+
+    // Outer Steel W-Beam Guardrails (exact matching visual + physics walls at x = ±18.2)
+    const railBeamGeo = track(new THREE.BoxGeometry(0.32, 0.44, MOTORWAY_HALF_LEN * 2));
+    const postGeo = track(new THREE.BoxGeometry(0.16, 1.0, 0.16));
+    const postSpacing = 6;
+    const postsPerSide = Math.floor((MOTORWAY_HALF_LEN * 2) / postSpacing);
+    const postsInst = new THREE.InstancedMesh(postGeo, steelMat, postsPerSide * 2);
+    let pIdx = 0;
+    for (const s of [-1, 1]) {
+      const rx = s * 18.25;
+      const beam = new THREE.Mesh(railBeamGeo, railMat);
+      beam.position.set(rx, 0.68, 0);
+      beam.castShadow = true;
+      beam.receiveShadow = true;
+      group.add(beam);
+      // Lower secondary rail for crisp W-beam silhouette
+      const lowBeam = new THREE.Mesh(railBeamGeo, steelMat);
+      lowBeam.position.set(rx + s * 0.05, 0.34, 0);
+      lowBeam.scale.set(0.65, 0.55, 1);
+      group.add(lowBeam);
+      colliders.push({
+        id: `mw_rail_${s < 0 ? 'w' : 'e'}`,
+        cx: rx, cy: 0.65, cz: 0, hx: 0.25, hy: 0.65, hz: MOTORWAY_HALF_LEN,
+        rotY: 0, friction: 0.42, restitution: 0.16, kind: 'barrier',
+      });
+      for (let i = 0; i < postsPerSide; i++) {
+        dDummy.position.set(rx + s * 0.18, 0.5, -MOTORWAY_HALF_LEN + i * postSpacing);
+        dDummy.rotation.set(0, 0, 0);
+        dDummy.updateMatrix();
+        postsInst.setMatrixAt(pIdx++, dDummy.matrix);
+      }
+    }
+    postsInst.instanceMatrix.needsUpdate = true;
+    group.add(postsInst);
+
+    // Concrete Center Median Jersey Barriers split around crossover gaps so oncoming maniacs can swerve across!
+    const gapHalf = 12;
+    const medRanges: Array<[number, number]> = [];
+    let cursor = -MOTORWAY_HALF_LEN;
+    for (const gz of MOTORWAY_MEDIAN_GAPS) {
+      if (gz - gapHalf > cursor) medRanges.push([cursor, gz - gapHalf]);
+      cursor = gz + gapHalf;
+    }
+    if (MOTORWAY_HALF_LEN > cursor) medRanges.push([cursor, MOTORWAY_HALF_LEN]);
+    medRanges.forEach(([z0, z1], idx) => {
+      const len = z1 - z0;
+      const cz = (z0 + z1) * 0.5;
+      addBoxObstacle(`mw_median_${idx}`, 0, cz, 0.92, 1.05, len, concreteMat, 'barrier');
+    });
+
+    // Overhead Green Motorway Sign Gantries
+    const gantrySigns = [
+      { z: -280, title: 'M1 NORTH · HIGH SPEED', sub: 'CAUTION · ERRATIC TRAFFIC' },
+      { z: -140, title: 'MERGE HAZARD AHEAD', sub: 'AGGRESSIVE DRIVERS' },
+      { z: 0, title: 'CRASHLAB MOTORWAY', sub: '6 LANES · NO LIMITS' },
+      { z: 140, title: 'DANGER · BRAKE CHECKS', sub: 'WATCH YOUR MIRRORS' },
+      { z: 280, title: 'KEEP CLEAR · MEDIAN GAPS', sub: 'ONCOMING CROSSOVER' },
+    ];
+    for (const gs of gantrySigns) {
+      const gz = gs.z;
+      addBoxObstacle(`mw_gp_l_${gz}`, -19.2, gz, 0.85, 8.6, 0.85, steelMat, 'pillar');
+      addBoxObstacle(`mw_gp_r_${gz}`, 19.2, gz, 0.85, 8.6, 0.85, steelMat, 'pillar');
+      const truss = new THREE.Mesh(track(new THREE.BoxGeometry(39.4, 0.85, 0.95)), steelMat);
+      truss.position.set(0, 8.3, gz);
+      truss.castShadow = true;
+      group.add(truss);
+      const signTex = track(createMotorwaySignTexture(gs.title, gs.sub));
+      const signMat = track(new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.42, metalness: 0.1 }));
+      const signBoard = new THREE.Mesh(track(new THREE.BoxGeometry(11.6, 2.8, 0.25)), signMat);
+      signBoard.position.set(8.2, 8.3, gz + 0.65);
+      group.add(signBoard);
+      const signBoardRev = new THREE.Mesh(track(new THREE.BoxGeometry(11.6, 2.8, 0.25)), signMat);
+      signBoardRev.position.set(-8.2, 8.3, gz - 0.65);
+      signBoardRev.rotation.y = Math.PI;
+      group.add(signBoardRev);
+    }
+
+    // Center Median Double-Arm Streetlight Masts (skip gap zones!)
+    const lampZs: number[] = [];
+    for (let z = -MOTORWAY_HALF_LEN + 20; z <= MOTORWAY_HALF_LEN - 20; z += 44) {
+      if (MOTORWAY_MEDIAN_GAPS.some((gz) => Math.abs(z - gz) < 16)) continue;
+      lampZs.push(z);
+    }
+    const lpPoleGeo = track(new THREE.CylinderGeometry(0.14, 0.22, 9.2, 8));
+    const lpArmGeo = track(new THREE.BoxGeometry(5.6, 0.14, 0.16));
+    const lpBulbGeo = track(new THREE.BoxGeometry(1.1, 0.18, 0.42));
+    const lpPoleInst = new THREE.InstancedMesh(lpPoleGeo, steelMat, lampZs.length);
+    const lpArmInst = new THREE.InstancedMesh(lpArmGeo, steelMat, lampZs.length);
+    const lpBulbInst = new THREE.InstancedMesh(lpBulbGeo, lampBulbMat, lampZs.length * 2);
+    lampZs.forEach((lz, i) => {
+      dDummy.position.set(0, 4.6, lz);
+      dDummy.rotation.set(0, 0, 0);
+      dDummy.updateMatrix();
+      lpPoleInst.setMatrixAt(i, dDummy.matrix);
+      dDummy.position.set(0, 9.15, lz);
+      dDummy.updateMatrix();
+      lpArmInst.setMatrixAt(i, dDummy.matrix);
+      dDummy.position.set(-2.5, 9.0, lz);
+      dDummy.updateMatrix();
+      lpBulbInst.setMatrixAt(i * 2, dDummy.matrix);
+      dDummy.position.set(2.5, 9.0, lz);
+      dDummy.updateMatrix();
+      lpBulbInst.setMatrixAt(i * 2 + 1, dDummy.matrix);
+    });
+    lpPoleInst.instanceMatrix.needsUpdate = true;
+    lpArmInst.instanceMatrix.needsUpdate = true;
+    lpBulbInst.instanceMatrix.needsUpdate = true;
+    group.add(lpPoleInst, lpArmInst, lpBulbInst);
+
+    // Roadside Evergreen Trees flanking the motorway embankments (InstancedMesh)
+    const treeCount = 130;
+    const trunkGeo = track(new THREE.CylinderGeometry(0.28, 0.42, 3.2, 6));
+    const crownGeo = track(new THREE.ConeGeometry(2.6, 7.2, 7));
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    const crownAInst = new THREE.InstancedMesh(crownGeo, darkFoliageMat, treeCount);
+    const crownBInst = new THREE.InstancedMesh(crownGeo, brightFoliageMat, treeCount);
+    for (let i = 0; i < treeCount; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const d = 26 + ((i * 37) % 68);
+      const tx = side * d;
+      const tz = -MOTORWAY_HALF_LEN + ((i * 83) % (MOTORWAY_HALF_LEN * 2));
+      const baseH = Math.min(18, Math.pow((d - 18.2) * 0.11, 1.35) * 1.1) - 0.1;
+      const s = 0.8 + ((i * 19) % 10) * 0.08;
+      dDummy.position.set(tx, baseH + 1.4 * s, tz);
+      dDummy.rotation.set(0, i * 0.7, 0);
+      dDummy.scale.setScalar(s);
+      dDummy.updateMatrix();
+      trunkInst.setMatrixAt(i, dDummy.matrix);
+
+      dDummy.position.set(tx, baseH + 5.2 * s, tz);
+      dDummy.scale.setScalar(s);
+      dDummy.updateMatrix();
+      crownAInst.setMatrixAt(i, dDummy.matrix);
+
+      dDummy.position.set(tx, baseH + 7.4 * s, tz);
+      dDummy.scale.setScalar(s * 0.72);
+      dDummy.updateMatrix();
+      crownBInst.setMatrixAt(i, dDummy.matrix);
+    }
+    trunkInst.instanceMatrix.needsUpdate = true;
+    crownAInst.instanceMatrix.needsUpdate = true;
+    crownBInst.instanceMatrix.needsUpdate = true;
+    group.add(trunkInst, crownAInst, crownBInst);
+
+    // Crashable roadwork cones & barrels flanking median crossover gaps
+    for (const gz of [-100, 40]) {
+      for (let i = 0; i < 4; i++) {
+        propSpawns.push({ kind: 'cone', x: 2.6 + (i % 2) * 0.6, y: 0.34, z: gz - 9 + i * 6, color: 0xff5a1f });
+      }
+      propSpawns.push({ kind: 'barrel', x: 0, y: 0.48, z: gz - 10.6, color: 0xe08e1b });
+      propSpawns.push({ kind: 'barrel', x: 0, y: 0.48, z: gz + 10.6, color: 0xe08e1b });
+    }
+
+    return {
+      mapId,
+      colliders,
+      ramps: [],
+      propSpawns,
+      getSurfaceInfo: (x: number, z: number) => querySurfaceInfo(x, z, mapId),
+      group,
+      dispose() {
+        disposables.forEach((d) => d.dispose());
+      },
+    };
+  }
+
   // Floor & Surroundings
   if (mapId === 'desert') {
     const desertGeo = track(new THREE.PlaneGeometry(760, 760, 88, 88));
@@ -389,6 +773,25 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
       mesh.scale.set(1, 1, md / mw);
       group.add(mesh);
     }
+
+    // Distant horizon mountain ridge ring for natural photographic depth
+    const ridgeGeo = track(new THREE.CylinderGeometry(350, 390, 68, 48, 2, true));
+    const rPos = ridgeGeo.attributes.position;
+    for (let i = 0; i < rPos.count; i++) {
+      if (rPos.getY(i) > 0) {
+        const ang = Math.atan2(rPos.getZ(i), rPos.getX(i));
+        const h = 22 + Math.sin(ang * 7) * 14 + Math.cos(ang * 13 + 1.2) * 9 + Math.sin(ang * 23) * 5;
+        rPos.setY(i, h);
+      } else {
+        rPos.setY(i, -12);
+      }
+    }
+    ridgeGeo.computeVertexNormals();
+    const ridgeMat = track(
+      new THREE.MeshStandardMaterial({ color: 0xa2886f, roughness: 1.0, metalness: 0, side: THREE.BackSide })
+    );
+    const ridge = new THREE.Mesh(ridgeGeo, ridgeMat);
+    group.add(ridge);
 
     const apronGeo = track(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2));
     apronGeo.rotateX(-Math.PI / 2);
@@ -468,6 +871,20 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     const d = new THREE.Mesh(dashGeo, lineYellowMat);
     d.position.set(0, 0.024, z);
     group.add(d);
+  }
+
+  // Painted Red/White Proving Ground Curbs framing main crash runway
+  const curbRedMat = track(new THREE.MeshStandardMaterial({ color: 0xb92222, roughness: 0.72 }));
+  const curbWhtMat = track(new THREE.MeshStandardMaterial({ color: 0xdce1e6, roughness: 0.74 }));
+  const curbGeo = track(new THREE.BoxGeometry(0.62, 0.08, 2.2));
+  for (let z = -76; z <= 56; z += 2.2) {
+    const mat = Math.floor((z + 100) / 2.2) % 2 === 0 ? curbRedMat : curbWhtMat;
+    for (const side of [-1, 1]) {
+      const curb = new THREE.Mesh(curbGeo, mat);
+      curb.position.set(side * 12.2, 0.03, z);
+      curb.receiveShadow = true;
+      group.add(curb);
+    }
   }
 
   // Ramps & Articulation Bumps
@@ -574,6 +991,29 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     addBoxObstacle(`bar_w_${z}`, -ARENA_HALF + 2, z, 1.1, 1.35, bLen, concreteMat, 'barrier');
     addBoxObstacle(`bar_e_${z}`, ARENA_HALF - 2, z, 1.1, 1.35, bLen, concreteMat, 'barrier');
   }
+
+  // Tire Barrier Stacks flanking the North Smash Wall (InstancedMesh)
+  const tireWallGeo = track(new THREE.TorusGeometry(0.42, 0.17, 10, 18));
+  tireWallGeo.rotateX(Math.PI / 2);
+  const tireWallMat = track(new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.90 }));
+  const tireCoords: Array<[number, number, number]> = [];
+  for (const baseX of [-18, -16.8, -15.6, 15.6, 16.8, 18]) {
+    for (let layer = 0; layer < 4; layer++) {
+      tireCoords.push([baseX, 0.18 + layer * 0.34, -86.2]);
+    }
+  }
+  const tireInst = new THREE.InstancedMesh(tireWallGeo, tireWallMat, tireCoords.length);
+  tireInst.castShadow = true;
+  tireInst.receiveShadow = true;
+  const td = new THREE.Object3D();
+  tireCoords.forEach(([tx, ty, tz], idx) => {
+    td.position.set(tx, ty, tz);
+    td.rotation.set(0, idx * 0.5, 0);
+    td.updateMatrix();
+    tireInst.setMatrixAt(idx, td.matrix);
+  });
+  tireInst.instanceMatrix.needsUpdate = true;
+  group.add(tireInst);
 
   // Control Tower & Light Towers
   addBoxObstacle('tower_base', 88, -56, 12, 11, 16, concreteMat, 'building');
