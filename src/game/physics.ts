@@ -2093,10 +2093,10 @@ export class CrashLabEngine {
       else if (this.fsdVersion === 'v4') this.fsdV4.notifyManualOverride();
     }
 
-    const manualSteer = Math.max(-1, Math.min(1, kbSteer + this.input.steer + gpSteer));
-    const manualThrottle = Math.max(0, Math.min(1, Math.max(kbThrottle, this.input.throttle, gpThrottle)));
-    const manualBrake = Math.max(0, Math.min(1, Math.max(kbBrake, this.input.brake, gpBrake)));
-    const manualHandbrake = kbHandbrake || this.input.handbrake || gpHandbrake;
+    const manualSteer = kbSteer !== 0 ? kbSteer : Math.abs(this.gamepadInput.steer) > 0.01 ? this.gamepadInput.steer : this.input.steer;
+    const manualThrottle = v.engineStalled ? 0 : Math.max(kbThrottle, this.input.throttle, this.gamepadInput.throttle);
+    const manualBrake = Math.max(kbBrake, this.input.brake, this.gamepadInput.brake);
+    const manualHandbrake = kbHandbrake || this.input.handbrake || this.gamepadInput.handbrake;
 
     if (this.copilotAssist && fsdStepDt > 0 && v.speed > 2.5 && !manualHandbrake) {
       this.syncFsdSnapshots(v);
