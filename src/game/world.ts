@@ -35,7 +35,103 @@ export const MOTORWAY_HALF_LEN = 460;
 export const MOTORWAY_WRAP_Z = 340;
 export const MOTORWAY_LANES_NORTH = [4.2, 8.4, 12.6] as const;
 export const MOTORWAY_LANES_SOUTH = [-12.6, -8.4, -4.2] as const;
-export const MOTORWAY_MEDIAN_GAPS = [-240, -100, 40, 180] as const;
+export const MOTORWAY_MEDIAN_GAPS = [] as const;
+export const MOTORWAY_ACCESS_X = 34.0;
+export const MOTORWAY_ACCESS_HALF_W = 4.6;
+export const MOTORWAY_OUTER_EMBANK_X = 41.0;
+
+export interface MotorwayRampDef {
+  id: string;
+  side: 1 | -1; // +1 = East (Northbound right side), -1 = West (Southbound right side)
+  kind: 'on' | 'off';
+  zStart: number; // smaller z
+  zEnd: number;   // larger z
+  // Smoothstep goes from xAtStart (at zStart) to xAtEnd (at zEnd)
+  xAtStart: number;
+  xAtEnd: number;
+  halfWidth: number;
+  // Opening range in the main highway outer guardrail at x = ±18.25
+  railGapStart: number;
+  railGapEnd: number;
+}
+
+export const MOTORWAY_RAMPS: readonly MotorwayRampDef[] = [
+  // East (+X): Northbound traffic drives -Z (zEnd -> zStart)
+  {
+    id: 'east_on',
+    side: 1,
+    kind: 'on',
+    zStart: 108,
+    zEnd: 208,
+    xAtStart: 15.2,
+    xAtEnd: MOTORWAY_ACCESS_X,
+    halfWidth: 4.3,
+    railGapStart: 92,
+    railGapEnd: 186,
+  },
+  {
+    id: 'east_off',
+    side: 1,
+    kind: 'off',
+    zStart: -172,
+    zEnd: -72,
+    xAtStart: MOTORWAY_ACCESS_X,
+    xAtEnd: 15.2,
+    halfWidth: 4.3,
+    railGapStart: -148,
+    railGapEnd: -54,
+  },
+  // West (-X): Southbound traffic drives +Z (zStart -> zEnd)
+  {
+    id: 'west_on',
+    side: -1,
+    kind: 'on',
+    zStart: -208,
+    zEnd: -108,
+    xAtStart: -MOTORWAY_ACCESS_X,
+    xAtEnd: -15.2,
+    halfWidth: 4.3,
+    railGapStart: -186,
+    railGapEnd: -92,
+  },
+  {
+    id: 'west_off',
+    side: -1,
+    kind: 'off',
+    zStart: 72,
+    zEnd: 172,
+    xAtStart: -15.2,
+    xAtEnd: -MOTORWAY_ACCESS_X,
+    halfWidth: 4.3,
+    railGapStart: 54,
+    railGapEnd: 148,
+  },
+] as const;
+
+export function getMotorwayRampCenterX(ramp: MotorwayRampDef, z: number): number {
+  const t = Math.max(0, Math.min(1, (z - ramp.zStart) / (ramp.zEnd - ramp.zStart)));
+  const s = t * t * (3 - 2 * t);
+  return ramp.xAtStart + (ramp.xAtEnd - ramp.xAtStart) * s;
+}
+
+function isOnMotorwayRampOrAccess(x: number, z: number): 'tarmac' | 'shoulder' | null {
+  const ax = Math.abs(x);
+  // Parallel access roads on both sides
+  if (Math.abs(ax - MOTORWAY_ACCESS_X) <= MOTORWAY_ACCESS_HALF_W) return 'tarmac';
+  if (Math.abs(ax - MOTORWAY_ACCESS_X) <= MOTORWAY_ACCESS_HALF_W + 1.8) return 'shoulder';
+  // Curved exit/merge ramps
+  for (let i = 0; i < MOTORWAY_RAMPS.length; i++) {
+    const r = MOTORWAY_RAMPS[i];
+    if ((r.side === 1 && x < 12) || (r.side === -1 && x > -12)) continue;
+    if (z >= r.zStart - 16 && z <= r.zEnd + 16) {
+      const cx = getMotorwayRampCenterX(r, z);
+      const dx = Math.abs(x - cx);
+      if (dx <= r.halfWidth + 0.6) return 'tarmac';
+      if (dx <= r.halfWidth + 2.2) return 'shoulder';
+    }
+  }
+  return null;
+}
 
 let activeMap: MapId = 'desert';
 
@@ -143,15 +239,24 @@ export function querySurfaceInfo(x: number, z: number, mapId: MapId = activeMap)
       surface = 'tarmac';
       friction = 1.22;
       rollingDrag = 0.010;
-    } else if (ax <= 18.2) {
+    } else if (isOnMotorwayRampOrAccess(x, z) === 'tarmac') {
+      surface = 'tarmac';
+      friction = 1.22;
+      rollingDrag = 0.010;
+    } else if (ax <= 18.2 || isOnMotorwayRampOrAccess(x, z) === 'shoulder') {
       surface = 'gravel';
       friction = 0.88;
       rollingDrag = 0.022;
+    } else if (ax <= MOTORWAY_OUTER_EMBANK_X) {
+      // Flat grassy verge between main highway and parallel access roads
+      surface = 'sand';
+      friction = 0.72;
+      rollingDrag = 0.036;
     } else {
       surface = 'sand';
       friction = 0.62;
       rollingDrag = 0.044;
-      const d = ax - 18.2;
+      const d = ax - MOTORWAY_OUTER_EMBANK_X;
       height = Math.min(18, Math.pow(d * 0.11, 1.35) * 1.1);
       const slope = 0.18 * Math.min(1, d / 26);
       nx = x > 0 ? -slope : slope;
@@ -475,16 +580,16 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     const catEyeAmberMat = track(new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
     const lampBulbMat = track(new THREE.MeshBasicMaterial({ color: 0xfff2c6 }));
 
-    // Endless green countryside ground with raised rolling embankments on both sides
-    const terrainGeo = track(new THREE.PlaneGeometry(360, MOTORWAY_HALF_LEN * 2 + 240, 48, 48));
+    // Endless green countryside ground staying completely flat across highway, ramps, and parallel access roads
+    const terrainGeo = track(new THREE.PlaneGeometry(360, MOTORWAY_HALF_LEN * 2 + 240, 64, 48));
     terrainGeo.rotateX(-Math.PI / 2);
     const tPos = terrainGeo.attributes.position;
     for (let i = 0; i < tPos.count; i++) {
       const x = tPos.getX(i);
       const z = tPos.getZ(i);
       const ax = Math.abs(x);
-      if (ax > 18.2) {
-        const d = ax - 18.2;
+      if (ax > MOTORWAY_OUTER_EMBANK_X) {
+        const d = ax - MOTORWAY_OUTER_EMBANK_X;
         const baseRise = Math.min(18, Math.pow(d * 0.11, 1.35) * 1.1);
         const undulation = d > 22 ? Math.sin(z * 0.025 + x * 0.04) * Math.min(5, (d - 22) * 0.15) : 0;
         tPos.setY(i, baseRise + undulation - 0.05);
@@ -571,62 +676,200 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     medStudInst.instanceMatrix.needsUpdate = true;
     group.add(medStudInst);
 
-    // Outer Steel W-Beam Guardrails (exact matching visual + physics walls at x = ±18.2)
-    const railBeamGeo = track(new THREE.BoxGeometry(0.32, 0.44, MOTORWAY_HALF_LEN * 2));
-    const postGeo = track(new THREE.BoxGeometry(0.16, 1.0, 0.16));
-    const postSpacing = 6;
-    const postsPerSide = Math.floor((MOTORWAY_HALF_LEN * 2) / postSpacing);
-    const postsInst = new THREE.InstancedMesh(postGeo, steelMat, postsPerSide * 2);
-    let pIdx = 0;
+    // Parallel Access / Service Roads on both sides (x = ±34) with outer guardrails & lane markings
+    const accGeo = track(new THREE.PlaneGeometry(MOTORWAY_ACCESS_HALF_W * 2, MOTORWAY_HALF_LEN * 2));
+    accGeo.rotateX(-Math.PI / 2);
+    const accDashGeo = track(new THREE.PlaneGeometry(0.18, 3.8));
+    accDashGeo.rotateX(-Math.PI / 2);
+    const accDashCount = Math.floor((MOTORWAY_HALF_LEN * 2) / 10);
+    const accDashInst = new THREE.InstancedMesh(accDashGeo, lineYellowMat, accDashCount * 2);
+    let adIdx = 0;
     for (const s of [-1, 1]) {
-      const rx = s * 18.25;
-      const beam = new THREE.Mesh(railBeamGeo, railMat);
-      beam.position.set(rx, 0.68, 0);
-      beam.castShadow = true;
-      beam.receiveShadow = true;
-      group.add(beam);
-      // Lower secondary rail for crisp W-beam silhouette
-      const lowBeam = new THREE.Mesh(railBeamGeo, steelMat);
-      lowBeam.position.set(rx + s * 0.05, 0.34, 0);
-      lowBeam.scale.set(0.65, 0.55, 1);
-      group.add(lowBeam);
-      colliders.push({
-        id: `mw_rail_${s < 0 ? 'w' : 'e'}`,
-        cx: rx, cy: 0.65, cz: 0, hx: 0.25, hy: 0.65, hz: MOTORWAY_HALF_LEN,
-        rotY: 0, friction: 0.42, restitution: 0.16, kind: 'barrier',
-      });
-      for (let i = 0; i < postsPerSide; i++) {
-        dDummy.position.set(rx + s * 0.18, 0.5, -MOTORWAY_HALF_LEN + i * postSpacing);
+      const ax = s * MOTORWAY_ACCESS_X;
+      const accMesh = new THREE.Mesh(accGeo, mwRoadMat);
+      accMesh.position.set(ax, 0.004, 0);
+      accMesh.receiveShadow = true;
+      group.add(accMesh);
+
+      // Solid white edge lines along both sides of access road
+      for (const edgeOff of [-MOTORWAY_ACCESS_HALF_W + 0.28, MOTORWAY_ACCESS_HALF_W - 0.28]) {
+        const ln = new THREE.Mesh(edgeGeo, lineWhiteMat);
+        ln.position.set(ax + edgeOff, 0.017, 0);
+        group.add(ln);
+      }
+      // Dashed yellow center divider on access road
+      for (let i = 0; i < accDashCount; i++) {
+        dDummy.position.set(ax, 0.019, -MOTORWAY_HALF_LEN + i * 10 + 4);
         dDummy.rotation.set(0, 0, 0);
         dDummy.updateMatrix();
-        postsInst.setMatrixAt(pIdx++, dDummy.matrix);
+        accDashInst.setMatrixAt(adIdx++, dDummy.matrix);
       }
+      // Outer guardrail along outside edge of each access road
+      const outRx = s * (MOTORWAY_ACCESS_X + MOTORWAY_ACCESS_HALF_W + 0.85);
+      const outBeam = new THREE.Mesh(track(new THREE.BoxGeometry(0.32, 0.44, MOTORWAY_HALF_LEN * 2)), railMat);
+      outBeam.position.set(outRx, 0.68, 0);
+      outBeam.castShadow = true;
+      outBeam.receiveShadow = true;
+      group.add(outBeam);
+      colliders.push({
+        id: `mw_acc_rail_${s < 0 ? 'w' : 'e'}`,
+        cx: outRx, cy: 0.65, cz: 0, hx: 0.25, hy: 0.65, hz: MOTORWAY_HALF_LEN,
+        rotY: 0, friction: 0.42, restitution: 0.16, kind: 'barrier',
+      });
     }
+    accDashInst.instanceMatrix.needsUpdate = true;
+    group.add(accDashInst);
+
+    // Helper to build a curved flat asphalt slip road (on-ramp or off-ramp) with white edge lines & center dashes
+    const buildRampStrip = (ramp: MotorwayRampDef) => {
+      const segs = 28;
+      const hw = ramp.halfWidth;
+      const verts: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+      for (let i = 0; i <= segs; i++) {
+        const f = i / segs;
+        const z = ramp.zStart + (ramp.zEnd - ramp.zStart) * f;
+        const cx = getMotorwayRampCenterX(ramp, z);
+        verts.push(cx - hw, 0.012, z, cx + hw, 0.012, z);
+        uvs.push(0, f * 12, 1.8, f * 12);
+        if (i < segs) {
+          const b = i * 2;
+          indices.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
+        }
+      }
+      const rGeo = track(new THREE.BufferGeometry());
+      rGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      rGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      rGeo.setIndex(indices);
+      rGeo.computeVertexNormals();
+      const rMesh = new THREE.Mesh(rGeo, mwRoadMat);
+      rMesh.receiveShadow = true;
+      group.add(rMesh);
+
+      // Edge lines following the exact ramp curve
+      for (const edgeSign of [-1, 1]) {
+        const ev: number[] = [];
+        const ei: number[] = [];
+        const ew = 0.22;
+        for (let i = 0; i <= segs; i++) {
+          const f = i / segs;
+          const z = ramp.zStart + (ramp.zEnd - ramp.zStart) * f;
+          const cx = getMotorwayRampCenterX(ramp, z) + edgeSign * (hw - 0.25);
+          ev.push(cx - ew * 0.5, 0.022, z, cx + ew * 0.5, 0.022, z);
+          if (i < segs) {
+            const b = i * 2;
+            ei.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
+          }
+        }
+        const eGeo = track(new THREE.BufferGeometry());
+        eGeo.setAttribute('position', new THREE.Float32BufferAttribute(ev, 3));
+        eGeo.setIndex(ei);
+        eGeo.computeVertexNormals();
+        group.add(new THREE.Mesh(eGeo, edgeSign === ramp.side ? lineWhiteMat : lineYellowMat));
+      }
+
+      // Gore chevron stripes right in the triangular split/merge zone between highway & ramp
+      const chevGeo = track(new THREE.PlaneGeometry(0.45, 2.8));
+      chevGeo.rotateX(-Math.PI / 2);
+      const isNorthMerge = ramp.side === 1 && ramp.kind === 'on';
+      const isNorthExit = ramp.side === 1 && ramp.kind === 'off';
+      const goreZ0 = isNorthMerge || (ramp.side === -1 && ramp.kind === 'off') ? ramp.zStart + 18 : ramp.zEnd - 40;
+      for (let k = 0; k < 6; k++) {
+        const gz = goreZ0 + k * 3.8;
+        const rcx = getMotorwayRampCenterX(ramp, gz);
+        const midX = (ramp.side * 16.5 + rcx) * 0.5;
+        const ch = new THREE.Mesh(chevGeo, lineWhiteMat);
+        ch.position.set(midX, 0.023, gz);
+        ch.rotation.y = (isNorthExit || (ramp.side === -1 && ramp.kind === 'on') ? -0.58 : 0.58) * ramp.side;
+        group.add(ch);
+      }
+
+      // Realistic roadside Exit / Merge signpost + crash-cushion barrels right at the gore nose
+      const signZ = isNorthExit ? ramp.zEnd + 4 : isNorthMerge ? ramp.zEnd - 6 : ramp.side === -1 && ramp.kind === 'off' ? ramp.zStart - 4 : ramp.zStart + 6;
+      const signTitle = ramp.kind === 'off' ? (ramp.side === 1 ? 'EXIT 1A' : 'EXIT 1B') : 'MERGE';
+      const signSub = ramp.kind === 'off' ? 'ACCESS ROAD' : 'YIELD · RIGHT LANE';
+      const pSignTex = track(createMotorwaySignTexture(signTitle, signSub));
+      const pSignMat = track(new THREE.MeshStandardMaterial({ map: pSignTex, roughness: 0.44, metalness: 0.08 }));
+      const signX = ramp.side * 20.6;
+      const signPost = new THREE.Mesh(track(new THREE.CylinderGeometry(0.11, 0.14, 3.6, 8)), steelMat);
+      signPost.position.set(signX, 1.8, signZ);
+      group.add(signPost);
+      const signPanel = new THREE.Mesh(track(new THREE.BoxGeometry(3.8, 1.45, 0.14)), pSignMat);
+      signPanel.position.set(signX, 3.3, signZ);
+      if (ramp.side === -1) signPanel.rotation.y = Math.PI;
+      group.add(signPanel);
+
+      // Yellow/amber impact-attenuator barrels right at the exit gore tip (real highway detail!)
+      if (ramp.kind === 'off') {
+        const goreTipZ = ramp.side === 1 ? ramp.zStart + 44 : ramp.zEnd - 44;
+        const goreTipX = ramp.side * 18.8;
+        propSpawns.push({ kind: 'barrel', x: goreTipX, y: 0.48, z: goreTipZ, color: 0xf59e0b });
+        propSpawns.push({ kind: 'barrel', x: goreTipX + ramp.side * 0.95, y: 0.48, z: goreTipZ - ramp.side * 1.1, color: 0xf59e0b });
+        propSpawns.push({ kind: 'cone', x: goreTipX - ramp.side * 0.8, y: 0.34, z: goreTipZ + ramp.side * 1.6, color: 0xff5a1f });
+      }
+    };
+    for (const r of MOTORWAY_RAMPS) buildRampStrip(r);
+
+    // Outer Steel W-Beam Guardrails split cleanly around every exit & merge opening!
+    const postGeo = track(new THREE.BoxGeometry(0.16, 1.0, 0.16));
+    const postSpacing = 6;
+    const postCoords: Array<[number, number]> = [];
+    for (const s of [-1, 1]) {
+      const rx = s * 18.25;
+      const sideGaps = MOTORWAY_RAMPS
+        .filter((r) => r.side === s)
+        .sort((a, b) => a.railGapStart - b.railGapStart);
+      const ranges: Array<[number, number]> = [];
+      let cur = -MOTORWAY_HALF_LEN;
+      for (const g of sideGaps) {
+        if (g.railGapStart > cur) ranges.push([cur, g.railGapStart]);
+        cur = Math.max(cur, g.railGapEnd);
+      }
+      if (MOTORWAY_HALF_LEN > cur) ranges.push([cur, MOTORWAY_HALF_LEN]);
+
+      ranges.forEach(([z0, z1], idx) => {
+        const len = z1 - z0;
+        const cz = (z0 + z1) * 0.5;
+        const segGeo = track(new THREE.BoxGeometry(0.32, 0.44, len));
+        const beam = new THREE.Mesh(segGeo, railMat);
+        beam.position.set(rx, 0.68, cz);
+        beam.castShadow = true;
+        beam.receiveShadow = true;
+        group.add(beam);
+        const lowBeam = new THREE.Mesh(segGeo, steelMat);
+        lowBeam.position.set(rx + s * 0.05, 0.34, cz);
+        lowBeam.scale.set(0.65, 0.55, 1);
+        group.add(lowBeam);
+        colliders.push({
+          id: `mw_rail_${s < 0 ? 'w' : 'e'}_${idx}`,
+          cx: rx, cy: 0.65, cz, hx: 0.25, hy: 0.65, hz: len * 0.5,
+          rotY: 0, friction: 0.42, restitution: 0.16, kind: 'barrier',
+        });
+        for (let z = z0 + 2; z <= z1 - 2; z += postSpacing) {
+          postCoords.push([rx + s * 0.18, z]);
+        }
+      });
+    }
+    const postsInst = new THREE.InstancedMesh(postGeo, steelMat, Math.max(1, postCoords.length));
+    postCoords.forEach(([px, pz], idx) => {
+      dDummy.position.set(px, 0.5, pz);
+      dDummy.rotation.set(0, 0, 0);
+      dDummy.updateMatrix();
+      postsInst.setMatrixAt(idx, dDummy.matrix);
+    });
     postsInst.instanceMatrix.needsUpdate = true;
     group.add(postsInst);
 
-    // Concrete Center Median Jersey Barriers split around crossover gaps so oncoming maniacs can swerve across!
-    const gapHalf = 12;
-    const medRanges: Array<[number, number]> = [];
-    let cursor = -MOTORWAY_HALF_LEN;
-    for (const gz of MOTORWAY_MEDIAN_GAPS) {
-      if (gz - gapHalf > cursor) medRanges.push([cursor, gz - gapHalf]);
-      cursor = gz + gapHalf;
-    }
-    if (MOTORWAY_HALF_LEN > cursor) medRanges.push([cursor, MOTORWAY_HALF_LEN]);
-    medRanges.forEach(([z0, z1], idx) => {
-      const len = z1 - z0;
-      const cz = (z0 + z1) * 0.5;
-      addBoxObstacle(`mw_median_${idx}`, 0, cz, 0.92, 1.05, len, concreteMat, 'barrier');
-    });
+    // Continuous Concrete Center Median Jersey Barrier (normal divided highway!)
+    addBoxObstacle('mw_median_full', 0, 0, 0.92, 1.05, MOTORWAY_HALF_LEN * 2, concreteMat, 'barrier');
 
-    // Overhead Green Motorway Sign Gantries
+    // Overhead Green Standard Motorway Sign Gantries (positioned strictly clear of all ramp openings!)
     const gantrySigns = [
-      { z: -280, title: 'M1 NORTH · HIGH SPEED', sub: 'CAUTION · ERRATIC TRAFFIC' },
-      { z: -140, title: 'MERGE HAZARD AHEAD', sub: 'AGGRESSIVE DRIVERS' },
-      { z: 0, title: 'CRASHLAB MOTORWAY', sub: '6 LANES · NO LIMITS' },
-      { z: 140, title: 'DANGER · BRAKE CHECKS', sub: 'WATCH YOUR MIRRORS' },
-      { z: 280, title: 'KEEP CLEAR · MEDIAN GAPS', sub: 'ONCOMING CROSSOVER' },
+      { z: -260, title: 'M1 NORTH · THRU TRAFFIC', sub: 'NEXT EXIT 2 KM' },
+      { z: -34, title: 'EXIT 1A · ACCESS ROAD', sub: 'KEEP RIGHT TO EXIT' },
+      { z: 68, title: 'M1 NORTH · 3 LANES', sub: '110 KM/H · MERGE AHEAD' },
+      { z: 260, title: 'M1 MOTORWAY · MERGE', sub: 'EAST ACCESS ON-RAMP' },
     ];
     for (const gs of gantrySigns) {
       const gz = gs.z;
@@ -647,10 +890,9 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
       group.add(signBoardRev);
     }
 
-    // Center Median Double-Arm Streetlight Masts (skip gap zones!)
+    // Center Median Double-Arm Streetlight Masts
     const lampZs: number[] = [];
     for (let z = -MOTORWAY_HALF_LEN + 20; z <= MOTORWAY_HALF_LEN - 20; z += 44) {
-      if (MOTORWAY_MEDIAN_GAPS.some((gz) => Math.abs(z - gz) < 16)) continue;
       lampZs.push(z);
     }
     const lpPoleGeo = track(new THREE.CylinderGeometry(0.14, 0.22, 9.2, 8));
@@ -679,7 +921,7 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     lpBulbInst.instanceMatrix.needsUpdate = true;
     group.add(lpPoleInst, lpArmInst, lpBulbInst);
 
-    // Roadside Evergreen Trees flanking the motorway embankments (InstancedMesh)
+    // Roadside Evergreen Trees strictly outside the access roads & embankments (|x| > 46)
     const treeCount = 130;
     const trunkGeo = track(new THREE.CylinderGeometry(0.28, 0.42, 3.2, 6));
     const crownGeo = track(new THREE.ConeGeometry(2.6, 7.2, 7));
@@ -688,10 +930,10 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     const crownBInst = new THREE.InstancedMesh(crownGeo, brightFoliageMat, treeCount);
     for (let i = 0; i < treeCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const d = 26 + ((i * 37) % 68);
+      const d = 46 + ((i * 37) % 64);
       const tx = side * d;
       const tz = -MOTORWAY_HALF_LEN + ((i * 83) % (MOTORWAY_HALF_LEN * 2));
-      const baseH = Math.min(18, Math.pow((d - 18.2) * 0.11, 1.35) * 1.1) - 0.1;
+      const baseH = Math.min(18, Math.pow((d - MOTORWAY_OUTER_EMBANK_X) * 0.11, 1.35) * 1.1) - 0.1;
       const s = 0.8 + ((i * 19) % 10) * 0.08;
       dDummy.position.set(tx, baseH + 1.4 * s, tz);
       dDummy.rotation.set(0, i * 0.7, 0);
@@ -713,15 +955,6 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     crownAInst.instanceMatrix.needsUpdate = true;
     crownBInst.instanceMatrix.needsUpdate = true;
     group.add(trunkInst, crownAInst, crownBInst);
-
-    // Crashable roadwork cones & barrels flanking median crossover gaps
-    for (const gz of [-100, 40]) {
-      for (let i = 0; i < 4; i++) {
-        propSpawns.push({ kind: 'cone', x: 2.6 + (i % 2) * 0.6, y: 0.34, z: gz - 9 + i * 6, color: 0xff5a1f });
-      }
-      propSpawns.push({ kind: 'barrel', x: 0, y: 0.48, z: gz - 10.6, color: 0xe08e1b });
-      propSpawns.push({ kind: 'barrel', x: 0, y: 0.48, z: gz + 10.6, color: 0xe08e1b });
-    }
 
     return {
       mapId,

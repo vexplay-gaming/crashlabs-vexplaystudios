@@ -14,13 +14,9 @@ export const VEHICLE_ORDER: VehicleType[] = [
   'hatch',
   'sedan',
   'coupe',
-  'muscle',
   'rally',
   'suv',
-  'truck',
-  'van',
   'bus',
-  'semi',
 ];
 
 export type CameraMode = 'chase' | 'orbit' | 'hood' | 'interior' | 'bumper' | 'impact';
@@ -410,6 +406,31 @@ export interface SurfaceInfo {
   rollingDrag: number;
 }
 
+export type FsdIntent = 'off' | 'cruising' | 'lane-change' | 'braking' | 'evading' | 'reversing' | 'stopped';
+export type TurnSignal = 'off' | 'left' | 'right';
+
+export interface FsdHudState {
+  enabled: boolean;
+  intent: FsdIntent;
+  episodes: number;
+  crashesLearned: number;
+  nearMisses: number;
+  stuckRecoveries: number;
+  hazardCells: number;
+  cleanKm: number;
+  confidencePct: number;
+  targetSpeedKmh: number;
+  speedLimitKmh: number;
+  speedOffsetKmh: number;
+  setSpeedKmh: number;
+  speedGainPct: number;
+  lastLesson: string;
+  surfaceCaution: SurfaceType;
+  lastDangerSource: string;
+  lastDangerSpeedKmh: number;
+  sessionCrashes: number;
+}
+
 export interface HudSnapshot {
   speedKmh: number;
   rpmRatio: number;
@@ -425,6 +446,8 @@ export interface HudSnapshot {
   engineStalled: boolean;
   flipped: boolean;
   hazardsOn: boolean;
+  turnSignal: TurnSignal;
+  turnBlinkOn: boolean;
   lastImpactG: number;
   lastImpactSpeedKmh: number;
   lastImpactZone: string;
@@ -452,6 +475,7 @@ export interface HudSnapshot {
   gamepadConnected: boolean;
   gamepadName: string;
   lowPowerMode: boolean;
+  fsd: FsdHudState;
 }
 
 export interface ControlInput {

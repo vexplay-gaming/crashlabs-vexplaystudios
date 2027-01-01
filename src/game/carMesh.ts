@@ -59,6 +59,7 @@ export interface CarVisual {
   scorchFront: (amount: number) => void;
   setBrakeLights: (braking: boolean, reversing: boolean) => void;
   setHazardLights: (on: boolean) => void;
+  setTurnSignals: (leftOn: boolean, rightOn: boolean) => void;
   setNightLights: (isNight: boolean) => void;
   setShowBeams: (show: boolean) => void;
   syncFromPhysics?: (
@@ -1267,6 +1268,60 @@ export function createCarVisual(
     }
   }
 
+  // Dedicated left/right amber turn-signal overlays (hidden when off; works uniformly on all GLB & procedural vehicles)
+  const leftSignalMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xffa818,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    })
+  );
+  const rightSignalMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xffa818,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    })
+  );
+  const signalHaloMatL = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xff9d00,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  const signalHaloMatR = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xff9d00,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  const sigPodGeo = track(new THREE.BoxGeometry(0.18, 0.085, 0.14));
+  const sigHaloGeo = track(new THREE.SphereGeometry(0.24, 10, 8));
+  const leftSignalGroup = new THREE.Group();
+  const rightSignalGroup = new THREE.Group();
+  const sigY = bs === 'bus' ? spec.beltHeight - 0.42 : tlY - 0.02;
+  for (const end of [-1, 1]) {
+    for (const side of [-1, 1] as const) {
+      const grp = side === -1 ? leftSignalGroup : rightSignalGroup;
+      const core = new THREE.Mesh(sigPodGeo, side === -1 ? leftSignalMat : rightSignalMat);
+      core.position.set(side * (hw * 0.86), sigY, end * (hl - 0.05));
+      const halo = new THREE.Mesh(sigHaloGeo, side === -1 ? signalHaloMatL : signalHaloMatR);
+      halo.position.copy(core.position);
+      grp.add(core, halo);
+    }
+  }
+  leftSignalGroup.visible = false;
+  rightSignalGroup.visible = false;
+  bodyGroup.add(leftSignalGroup, rightSignalGroup);
+
   // Iconic Porsche 911 GT3 Full-Width Rear LED Lightbar!
   if (bs === 'coupe') {
     const barMat = track(
@@ -2238,6 +2293,17 @@ export function createCarVisual(
     for (const m of blinkerMats) {
       m.emissiveIntensity = on ? 3.2 : 0;
     }
+    leftSignalGroup.visible = on;
+    rightSignalGroup.visible = on;
+  };
+
+  const setTurnSignals = (leftOn: boolean, rightOn: boolean) => {
+    leftSignalGroup.visible = leftOn;
+    rightSignalGroup.visible = rightOn;
+    const both = leftOn && rightOn;
+    for (const m of blinkerMats) {
+      m.emissiveIntensity = both ? 3.2 : 0;
+    }
   };
 
   const setNightLights = (isNight: boolean) => {
@@ -2455,6 +2521,7 @@ export function createCarVisual(
     scorchFront,
     setBrakeLights,
     setHazardLights,
+    setTurnSignals,
     setNightLights,
     setShowBeams,
     syncFromPhysics,

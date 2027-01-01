@@ -3,11 +3,16 @@ import {
   Camera,
   Car,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Gamepad2,
   Grid,
   Megaphone,
+  Minus,
   Moon,
+  Navigation,
+  Plus,
   RotateCcw,
   Sun,
   Sunrise,
@@ -55,6 +60,8 @@ const INITIAL_HUD: HudSnapshot = {
   engineStalled: false,
   flipped: false,
   hazardsOn: false,
+  turnSignal: 'off',
+  turnBlinkOn: false,
   lastImpactG: 0,
   lastImpactSpeedKmh: 0,
   lastImpactZone: 'FRONT',
@@ -82,6 +89,27 @@ const INITIAL_HUD: HudSnapshot = {
   gamepadConnected: false,
   gamepadName: '',
   lowPowerMode: false,
+  fsd: {
+    enabled: false,
+    intent: 'off',
+    episodes: 1,
+    crashesLearned: 0,
+    nearMisses: 0,
+    stuckRecoveries: 0,
+    hazardCells: 0,
+    cleanKm: 0,
+    confidencePct: 30,
+    targetSpeedKmh: 0,
+    speedLimitKmh: 65,
+    speedOffsetKmh: 0,
+    setSpeedKmh: 65,
+    speedGainPct: 86,
+    lastLesson: 'Calibrating sensors',
+    surfaceCaution: 'tarmac',
+    lastDangerSource: '',
+    lastDangerSpeedKmh: 0,
+    sessionCrashes: 0,
+  },
 };
 
 const SURFACE_LABEL: Record<SurfaceType, string> = {
@@ -174,15 +202,13 @@ export default function App() {
         <div className="text-[12px] text-slate-200/90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
           {hud.gamepadConnected ? (
             <>
-              RT/LT Drive <span aria-hidden="true">·</span> A Drift <span aria-hidden="true">·</span> D-Pad Cars/Beams{' '}
-              <span aria-hidden="true">·</span> X Repair <span aria-hidden="true">·</span> Y Cam <span aria-hidden="true">·</span> B Crash
+              RT/LT Drive <span aria-hidden="true">·</span> R3 FSD <span aria-hidden="true">·</span> LB/RB Signal <span aria-hidden="true">·</span> D-Pad Speed/Cars{' '}
+              <span aria-hidden="true">·</span> A Drift <span aria-hidden="true">·</span> X Repair <span aria-hidden="true">·</span> Y Cam
             </>
           ) : (
             <>
-              WASD Drive <span aria-hidden="true">·</span> Space Drift <span aria-hidden="true">·</span> G Garage{' '}
-              <span aria-hidden="true">·</span> B Beams <span aria-hidden="true">·</span> F Time{' '}
-              <span aria-hidden="true">·</span> C Cam <span aria-hidden="true">·</span> L Horn{' '}
-              <span aria-hidden="true">·</span> R Repair
+              WASD Drive <span aria-hidden="true">·</span> R FSD <span aria-hidden="true">·</span> Q/E Signal <span aria-hidden="true">·</span> -/+ Speed{' '}
+              <span aria-hidden="true">·</span> Space Drift <span aria-hidden="true">·</span> G Garage <span aria-hidden="true">·</span> V Repair
             </>
           )}
         </div>
@@ -320,6 +346,22 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => engineRef.current?.toggleTurnSignal('left')}
+            className={`hud-surface-subtle px-1.5 py-1 rounded-md text-[11px] font-medium flex items-center cursor-pointer shrink-0 transition-colors ${
+              hud.turnSignal === 'left'
+                ? hud.turnBlinkOn
+                  ? 'text-emerald-300 border border-emerald-400/70 bg-emerald-500/25'
+                  : 'text-emerald-500/70 border border-emerald-500/30'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="Left turn indicator / change lane left (LB / Q)"
+            aria-label="Left turn indicator"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => engineRef.current?.setHazards(!hud.hazardsOn)}
             className={`hud-surface-subtle px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
               hud.hazardsOn ? 'text-amber-300 border border-amber-400/40' : 'text-slate-200 hover:text-white'
@@ -331,6 +373,22 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => engineRef.current?.toggleTurnSignal('right')}
+            className={`hud-surface-subtle px-1.5 py-1 rounded-md text-[11px] font-medium flex items-center cursor-pointer shrink-0 transition-colors ${
+              hud.turnSignal === 'right'
+                ? hud.turnBlinkOn
+                  ? 'text-emerald-300 border border-emerald-400/70 bg-emerald-500/25'
+                  : 'text-emerald-500/70 border border-emerald-500/30'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="Right turn indicator / change lane right (RB / E)"
+            aria-label="Right turn indicator"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
             onPointerDown={() => engineRef.current?.setHorn(true)}
             onPointerUp={() => engineRef.current?.setHorn(false)}
             onPointerLeave={() => engineRef.current?.setHorn(false)}
@@ -338,6 +396,20 @@ export default function App() {
             title="Hold horn (L)"
           >
             <Megaphone className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => engineRef.current?.setFsdEnabled(!hud.fsd.enabled)}
+            className={`hud-surface-subtle px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              hud.fsd.enabled
+                ? 'text-emerald-300 border border-emerald-400/50 bg-emerald-500/15'
+                : 'text-slate-200 hover:text-white'
+            }`}
+            title="Toggle learning Full Self-Driving (R / R3)"
+          >
+            <Navigation className="w-3.5 h-3.5" />
+            <span>FSD</span>
           </button>
 
           <button
@@ -381,7 +453,7 @@ export default function App() {
           <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Car className="w-4 h-4 text-amber-400" />
-              <span>Vehicle Garage (10)</span>
+              <span>Vehicle Garage ({VEHICLE_ORDER.length})</span>
             </div>
             <button
               type="button"
@@ -447,185 +519,344 @@ export default function App() {
         </div>
       )}
 
-      {/* Collapsible Bottom Control Dock */}
+      {/* Collapsible Bottom Control Dock (replaced directly by FSD Autopilot UI while FSD is active) */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[97vw]">
-        <button
-          type="button"
-          onClick={() => setDockOpen((v) => !v)}
-          className="hud-surface-subtle rounded-md px-3 py-1 text-[11px] font-medium text-slate-200 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-        >
-          {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-          <span>{dockOpen ? 'Hide Controls' : 'Show Controls'}</span>
-        </button>
-
-        {dockOpen && (
-          <div className="hud-surface rounded-xl px-3 py-2 flex flex-wrap items-center justify-center gap-2.5">
-            {/* Active Vehicle Button -> Opens 10-Car Garage */}
+        {hud.fsd.enabled ? (
+          <div className="hud-surface rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-center gap-3 border border-emerald-400/35 shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
+            {/* Left Turn Signal / Lane Change Left (LB / Q) */}
             <button
               type="button"
-              onClick={() => setGarageOpen((o) => !o)}
-              className={`px-2.5 py-1.5 text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-                garageOpen ? 'bg-amber-500 text-slate-950' : 'bg-white text-slate-950 hover:bg-slate-200'
+              onClick={() => engineRef.current?.toggleTurnSignal('left')}
+              className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 border ${
+                hud.turnSignal === 'left'
+                  ? hud.turnBlinkOn
+                    ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.45)]'
+                    : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-400/60'
+                  : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/15 hover:text-white'
               }`}
-              title="Open 10-vehicle garage (G)"
+              title="Signal left to change lane left (LB / Q)"
             >
-              <Car className="w-3.5 h-3.5" />
-              <span>{activeSpec.label}</span>
+              <ChevronLeft className="w-4 h-4" />
+              <span className="font-mono-num">{hud.gamepadConnected ? 'LB' : 'Q'}</span>
             </button>
 
-            <div className="h-5 w-px bg-white/15 hidden sm:block" />
+            <div className="h-7 w-px bg-white/15 hidden sm:block" />
 
-            {/* Map Switcher */}
-            <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-lg">
-              {([
-                { id: 'desert', label: 'Desert' },
-                { id: 'grid', label: 'Grid Lab' },
-                { id: 'motorway', label: 'Motorway' },
-              ] as Array<{ id: MapId; label: string }>).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => engineRef.current?.setMapId(m.id)}
-                  className={`px-2 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    hud.mapId === m.id ? 'bg-white/20 text-white' : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
+            {/* Posted Road Speed Limit Sign */}
+            <div
+              className="w-10 h-10 rounded-full bg-white border-[3px] border-red-600 flex flex-col items-center justify-center shrink-0 shadow-sm"
+              title="Current road speed limit"
+            >
+              <span className="text-[7px] font-bold uppercase leading-none text-slate-700 tracking-tighter">
+                MAX
+              </span>
+              <span className="font-mono-num text-[13px] font-extrabold leading-none text-slate-950">
+                {hud.fsd.speedLimitKmh}
+              </span>
             </div>
 
-            {/* AI / Scenario Mode */}
-            <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-lg">
-              {([
-                { id: 'parked', label: 'T-Bone' },
-                { id: 'pileup', label: 'Pileup' },
-                { id: 'headon', label: 'Head-On' },
-                { id: 'traffic', label: 'Circuit' },
-                { id: 'pursuit', label: 'Pursuit' },
-                { id: 'mayhem', label: 'Chaos' },
-              ] as Array<{ id: TrafficMode; label: string }>).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => engineRef.current?.setTrafficMode(m.id)}
-                  className={`px-2 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    hud.trafficMode === m.id ? 'bg-white/20 text-white' : 'text-slate-300 hover:text-white'
+            {/* Set Speed with - / + Offset Controls */}
+            <div className="flex items-center gap-1.5 bg-white/5 px-1.5 py-1 rounded-lg border border-white/10">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.adjustFsdSpeedOffset(-5)}
+                className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-slate-100 cursor-pointer shrink-0"
+                title="Decrease set speed by 5 km/h (- / D-Pad Down)"
+                aria-label="Decrease set speed"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.resetFsdSpeedOffset()}
+                className="px-2 flex flex-col items-center cursor-pointer min-w-[68px]"
+                title="Click to reset speed back to the posted speed limit"
+              >
+                <span className="font-mono-num text-sm font-bold leading-none text-white">
+                  {hud.fsd.setSpeedKmh}
+                  <span className="text-[10px] font-normal text-slate-400 ml-0.5">km/h</span>
+                </span>
+                <span
+                  className={`font-mono-num text-[10px] leading-tight mt-0.5 ${
+                    hud.fsd.speedOffsetKmh > 0
+                      ? 'text-amber-300'
+                      : hud.fsd.speedOffsetKmh < 0
+                        ? 'text-sky-300'
+                        : 'text-emerald-300'
                   }`}
                 >
-                  {m.label}
-                </button>
-              ))}
+                  {hud.fsd.speedOffsetKmh === 0
+                    ? 'LIMIT'
+                    : `${hud.fsd.speedOffsetKmh > 0 ? '+' : ''}${hud.fsd.speedOffsetKmh} km/h`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.adjustFsdSpeedOffset(5)}
+                className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-slate-100 cursor-pointer shrink-0"
+                title="Increase set speed by 5 km/h (+ / D-Pad Up)"
+                aria-label="Increase set speed"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
             </div>
 
-            <div className="h-5 w-px bg-white/15 hidden sm:block" />
+            <div className="h-7 w-px bg-white/15 hidden sm:block" />
 
-            {/* Camera, Lighting, Assists */}
+            {/* FSD Status & Learning Readout */}
+            <div className="flex flex-col items-start min-w-[155px] max-w-[230px]">
+              <div className="flex items-center gap-2 text-[11px] font-mono-num">
+                <Navigation className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span
+                  className={`font-bold uppercase tracking-wide ${
+                    hud.fsd.intent === 'braking'
+                      ? 'text-red-400'
+                      : hud.fsd.intent === 'evading' || hud.fsd.intent === 'lane-change' || hud.fsd.intent === 'reversing'
+                        ? 'text-amber-300'
+                        : 'text-emerald-300'
+                  }`}
+                >
+                  {hud.turnSignal === 'left'
+                    ? 'CHANGING LEFT'
+                    : hud.turnSignal === 'right'
+                      ? 'CHANGING RIGHT'
+                      : hud.fsd.intent.replace('-', ' ')}
+                </span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-200">{hud.fsd.confidencePct}%</span>
+              </div>
+              <div className="flex items-center gap-2 text-[10px] font-mono-num text-slate-400 mt-0.5 w-full">
+                <span>{hud.fsd.cleanKm.toFixed(2)} km</span>
+                <span>·</span>
+                <span>{hud.fsd.crashesLearned} learned</span>
+                <span>·</span>
+                <span className="truncate" title={hud.fsd.lastLesson}>
+                  {hud.fsd.lastLesson}
+                </span>
+              </div>
+            </div>
+
+            <div className="h-7 w-px bg-white/15 hidden sm:block" />
+
+            {/* Right Turn Signal / Lane Change Right (RB / E) */}
+            <button
+              type="button"
+              onClick={() => engineRef.current?.toggleTurnSignal('right')}
+              className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 border ${
+                hud.turnSignal === 'right'
+                  ? hud.turnBlinkOn
+                    ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.45)]'
+                    : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-400/60'
+                  : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/15 hover:text-white'
+              }`}
+              title="Signal right to change lane right (RB / E)"
+            >
+              <span className="font-mono-num">{hud.gamepadConnected ? 'RB' : 'E'}</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+
+            {/* Reset Memory & Disengage FSD */}
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => engineRef.current?.cycleCamera()}
-                className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 capitalize"
-                title="Cycle 6 cameras (C)"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>{hud.cameraMode}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const order: TimeOfDay[] = ['day', 'sunset', 'night'];
-                  engineRef.current?.setTimeOfDay(order[(order.indexOf(hud.timeOfDay) + 1) % order.length]);
-                }}
-                className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 capitalize"
-                title="Cycle lighting"
-              >
-                {todIcon}
-                <span>{hud.timeOfDay}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setTcEnabled(!hud.tcEnabled)}
-                className={`px-2 py-1.5 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
-                  hud.tcEnabled ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40' : 'bg-white/10 text-slate-300'
-                }`}
-                title="Toggle traction control (T)"
-              >
-                TC
-              </button>
-
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setAbsEnabled(!hud.absEnabled)}
-                className={`px-2 py-1.5 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
-                  hud.absEnabled ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40' : 'bg-white/10 text-slate-300'
-                }`}
-                title="Toggle ABS"
-              >
-                ABS
-              </button>
-
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setManualGearbox(!hud.manualGearbox)}
-                className={`px-2 py-1.5 text-[11px] font-mono-num font-semibold rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
-                  hud.manualGearbox ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40' : 'bg-white/10 text-slate-300'
-                }`}
-                title="Toggle Manual/Auto gearbox (Q/E shift)"
-              >
-                {hud.manualGearbox ? 'M' : 'A'}
-              </button>
-            </div>
-
-            <div className="h-5 w-px bg-white/15 hidden sm:block" />
-
-            {/* Actions */}
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.triggerCrashTest()}
-                className="px-2.5 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span>Crash</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => engineRef.current?.repairPlayer()}
-                className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                title="Repair vehicle (R)"
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                <span>Fix</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => engineRef.current?.resetWorld()}
-                className="p-1.5 rounded-md bg-white/10 text-slate-200 hover:bg-white/20 cursor-pointer shrink-0"
-                aria-label="Reset map"
-                title="Reset map"
+                onClick={() => engineRef.current?.resetFsdMemory()}
+                className="p-1.5 rounded-md bg-white/10 text-slate-300 hover:bg-white/20 hover:text-amber-300 cursor-pointer shrink-0"
+                title="Reset learned FSD memory"
+                aria-label="Reset learned FSD memory"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
-
               <button
                 type="button"
-                onClick={() => {
-                  const next = !muted;
-                  setMuted(next);
-                  engineRef.current?.setMuted(next);
-                }}
-                className="p-1.5 rounded-md bg-white/10 text-slate-200 hover:bg-white/20 cursor-pointer shrink-0"
-                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                onClick={() => engineRef.current?.setFsdEnabled(false)}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                title="Disengage FSD (R / R3)"
               >
-                {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                Exit FSD
               </button>
             </div>
           </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setDockOpen((v) => !v)}
+              className="hud-surface-subtle rounded-md px-3 py-1 text-[11px] font-medium text-slate-200 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+              <span>{dockOpen ? 'Hide Controls' : 'Show Controls'}</span>
+            </button>
+
+            {dockOpen && (
+              <div className="hud-surface rounded-xl px-3 py-2 flex flex-wrap items-center justify-center gap-2.5">
+                {/* Active Vehicle Button -> Opens Garage */}
+                <button
+                  type="button"
+                  onClick={() => setGarageOpen((o) => !o)}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    garageOpen ? 'bg-amber-500 text-slate-950' : 'bg-white text-slate-950 hover:bg-slate-200'
+                  }`}
+                  title="Open vehicle garage (G)"
+                >
+                  <Car className="w-3.5 h-3.5" />
+                  <span>{activeSpec.label}</span>
+                </button>
+
+                <div className="h-5 w-px bg-white/15 hidden sm:block" />
+
+                {/* Map Switcher */}
+                <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-lg">
+                  {([
+                    { id: 'desert', label: 'Desert' },
+                    { id: 'grid', label: 'Grid Lab' },
+                    { id: 'motorway', label: 'Motorway' },
+                  ] as Array<{ id: MapId; label: string }>).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => engineRef.current?.setMapId(m.id)}
+                      className={`px-2 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        hud.mapId === m.id ? 'bg-white/20 text-white' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* AI / Scenario Mode */}
+                <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-lg">
+                  {([
+                    { id: 'parked', label: 'T-Bone' },
+                    { id: 'pileup', label: 'Pileup' },
+                    { id: 'headon', label: 'Head-On' },
+                    { id: 'traffic', label: 'Circuit' },
+                    { id: 'pursuit', label: 'Pursuit' },
+                    { id: 'mayhem', label: 'Chaos' },
+                  ] as Array<{ id: TrafficMode; label: string }>).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => engineRef.current?.setTrafficMode(m.id)}
+                      className={`px-2 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        hud.trafficMode === m.id ? 'bg-white/20 text-white' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {m.id === 'traffic' && hud.mapId === 'motorway' ? 'Normal' : m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="h-5 w-px bg-white/15 hidden sm:block" />
+
+                {/* Camera, Lighting, Assists */}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.cycleCamera()}
+                    className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 capitalize"
+                    title="Cycle 6 cameras (C)"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>{hud.cameraMode}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const order: TimeOfDay[] = ['day', 'sunset', 'night'];
+                      engineRef.current?.setTimeOfDay(order[(order.indexOf(hud.timeOfDay) + 1) % order.length]);
+                    }}
+                    className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 capitalize"
+                    title="Cycle lighting"
+                  >
+                    {todIcon}
+                    <span>{hud.timeOfDay}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.setTcEnabled(!hud.tcEnabled)}
+                    className={`px-2 py-1.5 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
+                      hud.tcEnabled ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40' : 'bg-white/10 text-slate-300'
+                    }`}
+                    title="Toggle traction control (T)"
+                  >
+                    TC
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.setAbsEnabled(!hud.absEnabled)}
+                    className={`px-2 py-1.5 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
+                      hud.absEnabled ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40' : 'bg-white/10 text-slate-300'
+                    }`}
+                    title="Toggle ABS"
+                  >
+                    ABS
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.setManualGearbox(!hud.manualGearbox)}
+                    className={`px-2 py-1.5 text-[11px] font-mono-num font-semibold rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
+                      hud.manualGearbox ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40' : 'bg-white/10 text-slate-300'
+                    }`}
+                    title="Toggle Manual/Auto gearbox (Q/E shift)"
+                  >
+                    {hud.manualGearbox ? 'M' : 'A'}
+                  </button>
+                </div>
+
+                <div className="h-5 w-px bg-white/15 hidden sm:block" />
+
+                {/* Actions */}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.triggerCrashTest()}
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Crash</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.repairPlayer()}
+                    className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-white/10 text-slate-100 hover:bg-white/20 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    title="Repair vehicle (V)"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>Fix</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.resetWorld()}
+                    className="p-1.5 rounded-md bg-white/10 text-slate-200 hover:bg-white/20 cursor-pointer shrink-0"
+                    aria-label="Reset map"
+                    title="Reset map"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !muted;
+                      setMuted(next);
+                      engineRef.current?.setMuted(next);
+                    }}
+                    className="p-1.5 rounded-md bg-white/10 text-slate-200 hover:bg-white/20 cursor-pointer shrink-0"
+                    aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                  >
+                    {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 

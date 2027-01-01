@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CrashAudioEngine } from './audio';
 import { CarVisual, createCarVisual } from './carMesh';
+import { FsdController, FsdDynamicProp, FsdVehicleSnapshot } from './fsd';
 import { createSkySystem, SkySystem } from './sky';
 import { createProceduralTextures, ProceduralTextures } from './textures';
 import {
@@ -13,6 +14,7 @@ import {
   SurfaceType,
   TimeOfDay,
   TrafficMode,
+  TurnSignal,
   VEHICLE_ORDER,
   VEHICLE_SPECS,
   VehicleSpec,
@@ -21,8 +23,11 @@ import {
 import { CrashVfxSystem } from './vfx';
 import {
   buildProvingGround,
+  getMotorwayRampCenterX,
+  MOTORWAY_ACCESS_X,
   MOTORWAY_LANES_NORTH,
   MOTORWAY_LANES_SOUTH,
+  MOTORWAY_RAMPS,
   MOTORWAY_WRAP_Z,
   querySurfaceInfo,
   setActiveWorldMap,
@@ -204,6 +209,15 @@ export class CrashLabEngine {
   private world: WorldData;
   private vfx: CrashVfxSystem;
   private audio: CrashAudioEngine;
+  private fsd!: FsdController;
+  private _lastFsdControl: ControlInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+  private _fsdPlayerSnap: FsdVehicleSnapshot = {
+    id: 'player', x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, yawRate: 0,
+    width: 2, length: 4.5, maxSpeed: 60, cgHeight: 0.5, surface: 'tarmac',
+    engineStalled: false, flipped: false, damageEngine: 0,
+  };
+  private _fsdTrafficSnaps: FsdVehicleSnapshot[] = [];
+  private _fsdPropSnaps: FsdDynamicProp[] = [];
 
   private playerVehicle!: VehicleBody;
   private trafficVehicles: VehicleBody[] = [];
@@ -224,6 +238,8 @@ export class CrashLabEngine {
   private showBeams = false;
   private hazardsOn = false;
   private hazardTimer = 0;
+  private turnSignal: TurnSignal = 'off';
+  private signalBlinkOn = false;
   private hornActive = false;
   private hitStopTimer = 0;
   private currentVehicleType: VehicleType = 'coupe';
@@ -383,6 +399,8 @@ export class CrashLabEngine {
     this.scene.add(this.vfx.group);
 
     this.audio = new CrashAudioEngine();
+    this.fsd = new FsdController();
+    this.scene.add(this.fsd.pathGroup);
 
     this.spawnVehicles();
     this.spawnProps();
@@ -525,44 +543,64 @@ export class CrashLabEngine {
       this.trafficMode === 'mayhem' && isMw
         ? this.lowPowerMode
           ? [
-              // Chromebook / Fast mode: 4 lighter real GLBs ALL travelling the RIGHT way in your carriageway
-              { id: 'mw1', type: 'muscle', x: MOTORWAY_LANES_NORTH[2], z: 118, yaw: 0, color: 0xc41e25, role: 'cutoff', spd: 32 },
-              { id: 'mw2', type: 'van', x: MOTORWAY_LANES_NORTH[1], z: 76, yaw: 0, color: 0xe3e7ec, role: 'brakechecker', spd: 28 },
-              { id: 'mw3', type: 'rally', x: MOTORWAY_LANES_NORTH[1], z: 184, yaw: 0, color: 0xc7261e, role: 'tailgater', spd: 42 },
-              { id: 'mw4', type: 'semi', x: MOTORWAY_LANES_NORTH[0], z: 42, yaw: 0, color: 0x183c66, role: 'blocker', spd: 25 },
+              // Chromebook / Fast mode: 4 lighter polished real GLBs ALL travelling the RIGHT way in your carriageway
+              { id: 'mw1', type: 'sedan', x: MOTORWAY_LANES_NORTH[2], z: 118, yaw: 0, color: 0x16345e, role: 'cutoff', spd: 32 },
+              { id: 'mw2', type: 'rally', x: MOTORWAY_LANES_NORTH[1], z: 76, yaw: 0, color: 0xc7261e, role: 'brakechecker', spd: 28 },
+              { id: 'mw3', type: 'suv', x: MOTORWAY_LANES_NORTH[1], z: 184, yaw: 0, color: 0x1d2128, role: 'tailgater', spd: 42 },
+              { id: 'mw4', type: 'bus', x: MOTORWAY_LANES_NORTH[0], z: 42, yaw: 0, color: 0xc81e1e, role: 'blocker', spd: 25 },
             ]
           : [
-              // High mode: 5 balanced real GLBs ALL travelling the RIGHT way in your carriageway
-              { id: 'mw1', type: 'muscle', x: MOTORWAY_LANES_NORTH[2], z: 118, yaw: 0, color: 0xc41e25, role: 'cutoff', spd: 32 },
-              { id: 'mw2', type: 'van', x: MOTORWAY_LANES_NORTH[1], z: 76, yaw: 0, color: 0xe3e7ec, role: 'brakechecker', spd: 28 },
+              // High mode: 5 polished real GLBs ALL travelling the RIGHT way in your carriageway
+              { id: 'mw1', type: 'coupe', x: MOTORWAY_LANES_NORTH[2], z: 118, yaw: 0, color: 0xc41e25, role: 'cutoff', spd: 34 },
+              { id: 'mw2', type: 'sedan', x: MOTORWAY_LANES_NORTH[1], z: 76, yaw: 0, color: 0x16345e, role: 'brakechecker', spd: 28 },
               { id: 'mw3', type: 'suv', x: MOTORWAY_LANES_NORTH[2], z: 154, yaw: 0, color: 0x1d2128, role: 'rammer', spd: 36 },
               { id: 'mw4', type: 'rally', x: MOTORWAY_LANES_NORTH[1], z: 184, yaw: 0, color: 0xc7261e, role: 'tailgater', spd: 44 },
-              { id: 'mw5', type: 'semi', x: MOTORWAY_LANES_NORTH[0], z: 36, yaw: 0, color: 0x183c66, role: 'blocker', spd: 25 },
+              { id: 'mw5', type: 'bus', x: MOTORWAY_LANES_NORTH[0], z: 36, yaw: 0, color: 0xc81e1e, role: 'blocker', spd: 25 },
             ]
         : this.trafficMode === 'mayhem'
           ? [
-              { id: 'ch1', type: 'muscle', x: -18, z: -8, yaw: 0, color: 0xc41e25, role: 'rammer', spd: 34 },
+              { id: 'ch1', type: 'coupe', x: -18, z: -8, yaw: 0, color: 0xc41e25, role: 'rammer', spd: 34 },
               { id: 'ch2', type: 'suv', x: 18, z: -22, yaw: Math.PI, color: 0x1d2128, role: 'cutoff', spd: 36 },
               { id: 'ch3', type: 'rally', x: -8, z: -38, yaw: 0.4, color: 0xc7261e, role: 'weaver', spd: 38 },
-              { id: 'ch4', type: 'van', x: 12, z: -4, yaw: 0, color: 0xe3e7ec, role: 'brakechecker', spd: 28 },
+              { id: 'ch4', type: 'sedan', x: 12, z: -4, yaw: 0, color: 0x16345e, role: 'brakechecker', spd: 28 },
             ]
           : this.trafficMode === 'pileup'
             ? [
                 { id: 't1', type: 'sedan', x: -3.2, z: -2, yaw: Math.PI * 0.45, color: 0xb8c0c8 },
                 { id: 't2', type: 'hatch', x: 3.0, z: -12, yaw: -Math.PI * 0.48, color: 0x26998a },
-                { id: 't3', type: 'van', x: 0.0, z: -22, yaw: Math.PI * 0.5, color: 0xdce1e8 },
+                { id: 't3', type: 'suv', x: 0.0, z: -22, yaw: Math.PI * 0.5, color: 0x20252c },
               ]
             : this.trafficMode === 'headon'
-              ? [{ id: 't1', type: this.currentVehicleType === 'semi' ? 'bus' : 'truck', x: isMw ? MOTORWAY_LANES_NORTH[1] : 0, z: isMw ? 40 : -64, yaw: Math.PI, color: 0xd98a1c }]
+              ? [{ id: 't1', type: 'bus', x: isMw ? MOTORWAY_LANES_NORTH[1] : 0, z: isMw ? 40 : -64, yaw: Math.PI, color: 0xc81e1e }]
               : this.trafficMode === 'pursuit'
                 ? [
                     { id: 't1', type: 'suv', x: isMw ? MOTORWAY_LANES_NORTH[0] : -24, z: isMw ? 120 : -16, yaw: isMw ? 0 : Math.PI, color: 0x2f6a45, role: 'rammer' },
-                    { id: 't2', type: 'muscle', x: isMw ? MOTORWAY_LANES_NORTH[2] : 24, z: isMw ? 110 : -28, yaw: isMw ? 0 : Math.PI, color: 0x1e2228, role: 'rammer' },
+                    { id: 't2', type: 'rally', x: isMw ? MOTORWAY_LANES_NORTH[2] : 24, z: isMw ? 110 : -28, yaw: isMw ? 0 : Math.PI, color: 0xc7261e, role: 'rammer' },
                   ]
+                : this.trafficMode === 'traffic' && isMw
+                  ? this.lowPowerMode
+                    ? [
+                        // Normal divided motorway traffic (Fast mode: highway cruisers + 1 real on-ramp merger + 1 southbound across median)
+                        { id: 'n1', type: 'bus', x: MOTORWAY_LANES_NORTH[2], z: 108, yaw: 0, color: 0xc81e1e, spd: 21 },
+                        { id: 'n2', type: 'sedan', x: MOTORWAY_LANES_NORTH[1], z: 66, yaw: 0, color: 0xb8c0c8, spd: 26 },
+                        { id: 'n3', type: 'rally', x: MOTORWAY_LANES_NORTH[0], z: 12, yaw: 0, color: 0x2b507a, spd: 32 },
+                        { id: 'n4', type: 'suv', x: MOTORWAY_ACCESS_X, z: 214, yaw: 0, color: 0x20252c, spd: 22 },
+                        { id: 's1', type: 'sedan', x: MOTORWAY_LANES_SOUTH[1], z: -18, yaw: Math.PI, color: 0xd9e0e8, spd: 27, oncoming: true },
+                      ]
+                    : [
+                        // Normal divided motorway traffic (High mode: cruisers + real on-ramp merger + real Exit 1A exiter + southbound across median)
+                        { id: 'n1', type: 'bus', x: MOTORWAY_LANES_NORTH[2], z: 108, yaw: 0, color: 0xc81e1e, spd: 21 },
+                        { id: 'n2', type: 'sedan', x: MOTORWAY_LANES_NORTH[1], z: 64, yaw: 0, color: 0xb8c0c8, spd: 26 },
+                        { id: 'n3', type: 'coupe', x: MOTORWAY_LANES_NORTH[0], z: 24, yaw: 0, color: 0x1e4d34, spd: 33 },
+                        { id: 'n4', type: 'suv', x: MOTORWAY_ACCESS_X, z: 214, yaw: 0, color: 0x20252c, spd: 22 },
+                        { id: 'n5', type: 'rally', x: MOTORWAY_LANES_NORTH[2], z: -34, yaw: 0, color: 0xc7261e, spd: 25 },
+                        { id: 's1', type: 'sedan', x: MOTORWAY_LANES_SOUTH[1], z: -10, yaw: Math.PI, color: 0xd9e0e8, spd: 28, oncoming: true },
+                        { id: 's2', type: 'suv', x: MOTORWAY_LANES_SOUTH[2], z: -120, yaw: Math.PI, color: 0x2f3b48, spd: 25, oncoming: true },
+                      ]
                 : this.trafficMode === 'traffic'
                   ? [
-                      { id: 't1', type: 'sedan', x: isMw ? MOTORWAY_LANES_NORTH[0] : -30, z: isMw ? 90 : -10, yaw: 0, color: 0xb8c0c8 },
-                      { id: 't2', type: 'hatch', x: isMw ? MOTORWAY_LANES_NORTH[2] : 30, z: isMw ? 45 : 24, yaw: isMw ? 0 : Math.PI, color: 0x1a5fd1 },
+                      { id: 't1', type: 'sedan', x: -30, z: -10, yaw: 0, color: 0xb8c0c8 },
+                      { id: 't2', type: 'hatch', x: 30, z: 24, yaw: Math.PI, color: 0x1a5fd1 },
                     ]
                   : [
                       // T-bone target parked right in runway
@@ -579,10 +617,14 @@ export class CrashLabEngine {
       if (this.trafficMode === 'mayhem') {
         tv.aiTimer = 4.5 + Math.random() * 2.5;
       }
-      // Give motorway traffic an immediate rolling start so action begins instantly!
-      if (isMw && this.trafficMode === 'mayhem') {
+      if (isMw && this.trafficMode === 'traffic') {
+        if (c.x > 25) tv.trafficWaypoint = 1; // merging IN from East access road
+        else if (c.id === 'n5') tv.trafficWaypoint = 2; // exiting OFF Exit 1A to East access road
+      }
+      // Give motorway traffic an immediate rolling start so highway flow looks natural from frame 1
+      if (isMw && (this.trafficMode === 'mayhem' || this.trafficMode === 'traffic')) {
         const dir = c.yaw > Math.PI * 0.5 && c.yaw < Math.PI * 1.5 ? 1 : -1;
-        tv.vz = dir * (c.spd ?? 30) * 0.72;
+        tv.vz = dir * (c.spd ?? 26) * (this.trafficMode === 'traffic' ? 0.92 : 0.72);
       }
       this.trafficVehicles.push(tv);
       this.vehicles.push(tv);
@@ -821,8 +863,8 @@ export class CrashLabEngine {
     if (this.mapId === mapId) return;
     this.mapId = mapId;
     if (mapId === 'motorway') {
-      // Automatically engage unpredictable aggressive traffic when entering the Motorway!
-      this.trafficMode = 'mayhem';
+      // Default to normal divided-highway traffic (user can still pick Chaos/Pursuit manually)
+      this.trafficMode = 'traffic';
     }
     setActiveWorldMap(mapId);
     this.scene.remove(this.world.group);
@@ -830,6 +872,7 @@ export class CrashLabEngine {
     this.world = buildProvingGround(this.textures, mapId);
     this.scene.add(this.world.group);
     this.vfx.clearDynamic();
+    this.fsd.resetRuntimeState();
     this.spawnProps();
     this.spawnVehicles();
     this.applyTimeOfDay(this.timeOfDay);
@@ -860,7 +903,67 @@ export class CrashLabEngine {
 
   public setHazards(on: boolean) {
     this.hazardsOn = on;
-    if (!on) this.playerVehicle.visual.setHazardLights(false);
+    if (on) {
+      this.turnSignal = 'off';
+      this.hazardTimer = 0;
+      this.signalBlinkOn = true;
+      this.fsd.requestLaneChange(null, this.mapId, this.playerVehicle.x);
+      this.playerVehicle.visual.setTurnSignals(true, true);
+    } else {
+      this.signalBlinkOn = false;
+      this.playerVehicle.visual.setTurnSignals(false, false);
+    }
+    this.pushHud();
+  }
+
+  public setTurnSignal(sig: TurnSignal) {
+    this.turnSignal = sig;
+    if (sig !== 'off') {
+      this.hazardsOn = false;
+      this.hazardTimer = 0;
+      this.signalBlinkOn = true;
+      this.playerVehicle.visual.setTurnSignals(sig === 'left', sig === 'right');
+      if (this.fsd.isEnabled()) {
+        this.fsd.requestLaneChange(sig, this.mapId, this.playerVehicle.x);
+      }
+    } else {
+      this.signalBlinkOn = false;
+      this.playerVehicle.visual.setTurnSignals(false, false);
+      this.fsd.requestLaneChange(null, this.mapId, this.playerVehicle.x);
+    }
+    this.pushHud();
+  }
+
+  public toggleTurnSignal(dir: 'left' | 'right') {
+    this.setTurnSignal(this.turnSignal === dir ? 'off' : dir);
+  }
+
+  public adjustFsdSpeedOffset(deltaKmh: number) {
+    this.fsd.adjustSpeedOffset(deltaKmh);
+    this.pushHud();
+  }
+
+  public resetFsdSpeedOffset() {
+    this.fsd.resetSpeedOffset();
+    this.pushHud();
+  }
+
+  public setFsdEnabled(enabled: boolean) {
+    if (enabled) {
+      this.crashTestActive = false;
+      this.audio.unlock();
+    }
+    this.fsd.setEnabled(enabled);
+    if (enabled && this.turnSignal !== 'off') {
+      this.fsd.requestLaneChange(this.turnSignal, this.mapId, this.playerVehicle.x);
+    } else if (!enabled) {
+      this.fsd.requestLaneChange(null, this.mapId, this.playerVehicle.x);
+    }
+    this.pushHud();
+  }
+
+  public resetFsdMemory() {
+    this.fsd.resetMemory();
     this.pushHud();
   }
 
@@ -901,7 +1004,11 @@ export class CrashLabEngine {
     v.visual.resetVisual();
     v.visual.setNightLights(this.timeOfDay === 'night');
     this.hazardsOn = false;
+    this.turnSignal = 'off';
+    this.signalBlinkOn = false;
+    v.visual.setTurnSignals(false, false);
     this.crashTestActive = false;
+    this.fsd.resetRuntimeState();
     this.pushHud();
   }
 
@@ -911,8 +1018,12 @@ export class CrashLabEngine {
     this.lastImpactG = 0;
     this.lastImpactAt = 0;
     this.hazardsOn = false;
+    this.turnSignal = 'off';
+    this.signalBlinkOn = false;
+    this.playerVehicle.visual.setTurnSignals(false, false);
     this.crashTestActive = false;
     this.vfx.clearDynamic();
+    this.fsd.resetRuntimeState();
     this.spawnProps();
     this.spawnVehicles();
     this.pushHud();
@@ -945,16 +1056,24 @@ export class CrashLabEngine {
     }
     this.audio.unlock();
     if (!this.keys.has(code)) {
-      if (code === 'KeyR') this.repairPlayer();
+      if (code === 'KeyR') this.setFsdEnabled(!this.fsd.isEnabled());
+      else if (code === 'KeyV') this.repairPlayer();
       else if (code === 'KeyC') this.cycleCamera();
       else if (code === 'KeyT') this.setTcEnabled(!this.tcEnabled);
       else if (code === 'KeyF') this.cycleTimeScale();
       else if (code === 'KeyB') this.setShowBeams(!this.showBeams);
       else if (code === 'KeyJ') this.setHazards(!this.hazardsOn);
       else if (code === 'KeyL') this.setHorn(true);
-      else if (code === 'KeyQ') this.shiftGear(-1);
-      else if (code === 'KeyE') this.shiftGear(1);
+      else if (code === 'KeyQ') {
+        if (this.manualGearbox && !this.fsd.isEnabled()) this.shiftGear(-1);
+        else this.toggleTurnSignal('left');
+      } else if (code === 'KeyE') {
+        if (this.manualGearbox && !this.fsd.isEnabled()) this.shiftGear(1);
+        else this.toggleTurnSignal('right');
+      } else if (code === 'Minus' || code === 'BracketLeft') this.adjustFsdSpeedOffset(-5);
+      else if (code === 'Equal' || code === 'BracketRight') this.adjustFsdSpeedOffset(5);
       else if (code === 'KeyX') this.triggerCrashTest();
+      else if (code === 'KeyP') this.setFsdEnabled(!this.fsd.isEnabled());
     }
     this.keys.add(code);
   };
@@ -1415,11 +1534,32 @@ export class CrashLabEngine {
     if (justPressed(1)) { this.audio.unlock(); this.triggerCrashTest(); }
     else if (justPressed(2)) { this.audio.unlock(); this.repairPlayer(); }
     else if (justPressed(3)) this.cycleCamera();
-    else if (justPressed(4)) this.cycleTimeScale();
-    else if (justPressed(5)) this.setTcEnabled(!this.tcEnabled);
-    else if (justPressed(12)) this.setShowBeams(!this.showBeams);
-    else if (justPressed(13)) this.setHazards(!this.hazardsOn);
-    else if (justPressed(14)) {
+    else if (justPressed(4)) {
+      // LB: Left turn indicator / FSD lane change left
+      this.toggleTurnSignal('left');
+      this.triggerRumble(0.14, 0.18, 45);
+    } else if (justPressed(5)) {
+      // RB: Right turn indicator / FSD lane change right
+      this.toggleTurnSignal('right');
+      this.triggerRumble(0.14, 0.18, 45);
+    } else if (justPressed(10)) this.setTcEnabled(!this.tcEnabled);
+    else if (justPressed(11)) {
+      // R3: Engage / toggle FSD on controller
+      const next = !this.fsd.isEnabled();
+      this.setFsdEnabled(next);
+      if (next) {
+        this.triggerRumble(0.22, 0.34, 70);
+        this.triggerRumble(0.18, 0.42, 65, 110);
+      } else {
+        this.triggerRumble(0.16, 0.22, 75);
+      }
+    } else if (justPressed(12)) {
+      if (this.fsd.isEnabled()) this.adjustFsdSpeedOffset(5);
+      else this.setShowBeams(!this.showBeams);
+    } else if (justPressed(13)) {
+      if (this.fsd.isEnabled()) this.adjustFsdSpeedOffset(-5);
+      else this.setHazards(!this.hazardsOn);
+    } else if (justPressed(14)) {
       const idx = VEHICLE_ORDER.indexOf(this.currentVehicleType);
       this.setVehicleType(VEHICLE_ORDER[(idx + VEHICLE_ORDER.length - 1) % VEHICLE_ORDER.length]);
     } else if (justPressed(15)) {
@@ -1486,11 +1626,33 @@ export class CrashLabEngine {
     this.pollGamepad(rawDt);
     this.scrapeIntensity = Math.max(0, this.scrapeIntensity - rawDt * 4.5);
 
-    // Hazard blinkers flash at ~1.5 Hz
-    if (this.hazardsOn) {
+    // Auto-cancel turn indicator once FSD completes the requested lane change
+    if (this.fsd.consumeLaneChangeCompleted() && this.turnSignal !== 'off') {
+      this.turnSignal = 'off';
+      this.signalBlinkOn = false;
+      this.playerVehicle.visual.setTurnSignals(false, false);
+      this.pushHud();
+    }
+
+    // Hazards / left-right turn indicators flash at ~1.5 Hz
+    if (this.hazardsOn || this.turnSignal !== 'off') {
       this.hazardTimer += rawDt;
       const blinkOn = Math.floor(this.hazardTimer * 3) % 2 === 0;
-      this.playerVehicle.visual.setHazardLights(blinkOn);
+      if (blinkOn !== this.signalBlinkOn) {
+        this.signalBlinkOn = blinkOn;
+        if (this.hazardsOn) {
+          this.playerVehicle.visual.setTurnSignals(blinkOn, blinkOn);
+        } else {
+          this.playerVehicle.visual.setTurnSignals(
+            blinkOn && this.turnSignal === 'left',
+            blinkOn && this.turnSignal === 'right'
+          );
+        }
+        this.pushHud();
+      }
+    } else if (this.signalBlinkOn) {
+      this.signalBlinkOn = false;
+      this.playerVehicle.visual.setTurnSignals(false, false);
     }
 
     const fixedDt = this.lowPowerMode ? 1 / 60 : 1 / 90;
@@ -1561,7 +1723,61 @@ export class CrashLabEngine {
     else this.frameId = requestAnimationFrame(this.tick);
   };
 
-  private getCombinedControl(v: VehicleBody): ControlInput {
+  private syncFsdSnapshots(p: VehicleBody) {
+    const ps = this._fsdPlayerSnap;
+    ps.id = p.id;
+    ps.x = p.x; ps.y = p.y; ps.z = p.z;
+    ps.vx = p.vx; ps.vy = p.vy; ps.vz = p.vz;
+    ps.yaw = p.yaw; ps.yawRate = p.yawRate;
+    ps.width = p.spec.width; ps.length = p.spec.length;
+    ps.maxSpeed = p.spec.maxSpeed; ps.cgHeight = p.spec.cgHeight;
+    ps.surface = p.surface;
+    ps.engineStalled = p.engineStalled;
+    ps.flipped = p.flipped;
+    ps.damageEngine = p.damage.engine;
+
+    const tList = this.trafficVehicles;
+    this._fsdTrafficSnaps.length = tList.length;
+    for (let i = 0; i < tList.length; i++) {
+      const tv = tList[i];
+      let slot = this._fsdTrafficSnaps[i];
+      if (!slot) {
+        slot = {
+          id: tv.id, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, yawRate: 0,
+          width: tv.spec.width, length: tv.spec.length, maxSpeed: tv.spec.maxSpeed, cgHeight: tv.spec.cgHeight,
+          surface: tv.surface, engineStalled: false, flipped: false, damageEngine: 0,
+        };
+        this._fsdTrafficSnaps[i] = slot;
+      }
+      slot.id = tv.id;
+      slot.x = tv.x; slot.y = tv.y; slot.z = tv.z;
+      slot.vx = tv.vx; slot.vy = tv.vy; slot.vz = tv.vz;
+      slot.yaw = tv.yaw; slot.yawRate = tv.yawRate;
+      slot.width = tv.spec.width; slot.length = tv.spec.length;
+      slot.maxSpeed = tv.spec.maxSpeed; slot.cgHeight = tv.spec.cgHeight;
+      slot.surface = tv.surface;
+      slot.engineStalled = tv.engineStalled;
+      slot.flipped = tv.flipped;
+      slot.damageEngine = tv.damage.engine;
+      slot.aiRole = this.trafficMode === 'mayhem' || this.trafficMode === 'pursuit' ? tv.aiRole : undefined;
+    }
+
+    const pList = this.props;
+    this._fsdPropSnaps.length = pList.length;
+    for (let i = 0; i < pList.length; i++) {
+      const pr = pList[i];
+      let slot = this._fsdPropSnaps[i];
+      if (!slot) {
+        slot = { x: 0, z: 0, radius: pr.radius };
+        this._fsdPropSnaps[i] = slot;
+      }
+      slot.x = pr.x;
+      slot.z = pr.z;
+      slot.radius = pr.radius;
+    }
+  }
+
+  private getCombinedControl(v: VehicleBody, fsdStepDt = 0): ControlInput {
     if (!v.isPlayer) return this.getTrafficControl(v);
 
     const gpActive =
@@ -1582,12 +1798,33 @@ export class CrashLabEngine {
     const kbLeft = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
     const kbRight = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
     const kbSteer = kbRight - kbLeft;
+    const kbHandbrake = this.keys.has('Space');
+    const manualOverride =
+      kbThrottle > 0 || kbBrake > 0 || kbSteer !== 0 || kbHandbrake ||
+      this.input.throttle > 0.05 || this.input.brake > 0.05 ||
+      Math.abs(this.input.steer) > 0.05 || this.input.handbrake ||
+      gpActive;
+
+    if (this.fsd.isEnabled() && !manualOverride) {
+      if (fsdStepDt > 0) {
+        this.syncFsdSnapshots(v);
+        this._lastFsdControl = this.fsd.computeControl(
+          fsdStepDt,
+          this.mapId,
+          this._fsdPlayerSnap,
+          this._fsdTrafficSnaps,
+          this.world.colliders,
+          this._fsdPropSnaps
+        );
+      }
+      return this._lastFsdControl;
+    }
 
     return {
       throttle: v.engineStalled ? 0 : Math.max(kbThrottle, this.input.throttle, this.gamepadInput.throttle),
       brake: Math.max(kbBrake, this.input.brake, this.gamepadInput.brake),
       steer: kbSteer !== 0 ? kbSteer : Math.abs(this.gamepadInput.steer) > 0.01 ? this.gamepadInput.steer : this.input.steer,
-      handbrake: this.keys.has('Space') || this.input.handbrake || this.gamepadInput.handbrake,
+      handbrake: kbHandbrake || this.input.handbrake || this.gamepadInput.handbrake,
     };
   }
 
@@ -1615,6 +1852,10 @@ export class CrashLabEngine {
       return this.getMayhemAiControl(v);
     }
 
+    if (this.mapId === 'motorway' && this.trafficMode === 'traffic' && !v.engineStalled) {
+      return this.getNormalMotorwayControl(v);
+    }
+
     // Circuit waypoints
     const pts: Array<[number, number]> = this.mapId === 'motorway'
       ? [[8.4, -260], [-8.4, -260], [-8.4, 260], [8.4, 260]]
@@ -1624,6 +1865,166 @@ export class CrashLabEngine {
     const dz = tz - v.z;
     if (dx * dx + dz * dz < 14 * 14) v.trafficWaypoint = (v.trafficWaypoint + 1) % pts.length;
     return this.steerTowardWithAiAvoidance(v, tx, tz, 0.62, false);
+  }
+
+  private getNormalMotorwayControl(v: VehicleBody): ControlInput {
+    const dt = this.lastFixedDt;
+    const travellingSouth = v.aiOncomingSide;
+    const myDirZ = travellingSouth ? 1 : -1;
+    const lanes = travellingSouth ? MOTORWAY_LANES_SOUTH : MOTORWAY_LANES_NORTH;
+    const minX = travellingSouth ? -15.2 : 2.6;
+    const maxX = travellingSouth ? -2.6 : 15.2;
+
+    const speed = Math.hypot(v.vx, v.vz);
+    v.aiTimer -= dt;
+
+    // Handle real on-ramp MERGE (waypoint === 1) & off-ramp EXIT 1A (waypoint === 2) on East side!
+    if (!travellingSouth && v.trafficWaypoint === 1) {
+      const ramp = MOTORWAY_RAMPS[0]; // east_on: zStart=108..zEnd=208
+      const desiredX = v.z > ramp.zEnd
+        ? MOTORWAY_ACCESS_X
+        : v.z > ramp.zStart
+          ? getMotorwayRampCenterX(ramp, v.z)
+          : MOTORWAY_LANES_NORTH[2];
+      const desiredSpd = v.z > ramp.zStart + 25 ? 21 : 25;
+      if (v.z <= ramp.zStart - 8) {
+        v.trafficWaypoint = 0;
+        v.aiTargetLaneX = MOTORWAY_LANES_NORTH[2];
+      }
+      const errX = desiredX - v.x;
+      const desiredYaw = THREE.MathUtils.clamp(-errX * 0.085, -0.45, 0.45);
+      let dYaw = desiredYaw - v.yaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const spdErr = desiredSpd - speed;
+      return {
+        throttle: spdErr > 0.5 ? THREE.MathUtils.clamp(0.2 + spdErr * 0.08, 0.16, 0.72) : 0.12,
+        brake: spdErr < -2.5 ? THREE.MathUtils.clamp((-spdErr - 2.5) * 0.08, 0.08, 0.6) : 0,
+        steer: THREE.MathUtils.clamp(-dYaw * 2.4, -0.75, 0.75),
+        handbrake: false,
+      };
+    }
+
+    if (!travellingSouth && v.trafficWaypoint === 2) {
+      const ramp = MOTORWAY_RAMPS[1]; // east_off: zStart=-172..zEnd=-72
+      const desiredX = v.z > ramp.zEnd
+        ? MOTORWAY_LANES_NORTH[2]
+        : v.z > ramp.zStart
+          ? getMotorwayRampCenterX(ramp, v.z)
+          : MOTORWAY_ACCESS_X;
+      const desiredSpd = v.z > ramp.zEnd ? 24 : 18.5;
+      const errX = desiredX - v.x;
+      const desiredYaw = THREE.MathUtils.clamp(-errX * 0.085, -0.45, 0.45);
+      let dYaw = desiredYaw - v.yaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const spdErr = desiredSpd - speed;
+      return {
+        throttle: spdErr > 0.5 ? THREE.MathUtils.clamp(0.18 + spdErr * 0.08, 0.14, 0.66) : 0.08,
+        brake: spdErr < -2.0 ? THREE.MathUtils.clamp((-spdErr - 2.0) * 0.09, 0.1, 0.68) : 0,
+        steer: THREE.MathUtils.clamp(-dYaw * 2.4, -0.75, 0.75),
+        handbrake: false,
+      };
+    }
+
+    // Look ahead along our current lane against ALL vehicles (including player) for polite headway keeping
+    let blockerSpeed = Infinity;
+    let blockerGap = Infinity;
+    const allVehicles = this.vehicles;
+    const vHalfL = v.spec.length * 0.5;
+    const vHalfW = v.spec.width * 0.5;
+
+    for (let i = 0; i < allVehicles.length; i++) {
+      const other = allVehicles[i];
+      if (other === v) continue;
+      // Ignore cars across the median or off on the access road
+      if ((other.x < 0) !== travellingSouth || Math.abs(other.x) > 19) continue;
+      const along = (other.z - v.z) * myDirZ;
+      const lat = Math.abs(other.x - v.aiTargetLaneX);
+      const latLimit = vHalfW + other.spec.width * 0.5 + 0.9;
+      if (along > 0 && along < 62 && lat < latLimit) {
+        const gap = along - (vHalfL + other.spec.length * 0.5);
+        if (gap < blockerGap) {
+          blockerGap = gap;
+          blockerSpeed = Math.max(0, other.vz * myDirZ);
+        }
+      }
+    }
+
+    // Smoothly change to an adjacent open lane on the same carriageway to pass slower cars
+    if (blockerGap < 28 && blockerSpeed < v.aiDesiredSpeed - 3.5 && v.aiTimer <= 0) {
+      let bestLane = v.aiTargetLaneX;
+      let bestGap = blockerGap;
+      for (let li = 0; li < lanes.length; li++) {
+        const candX = lanes[li];
+        if (Math.abs(candX - v.aiTargetLaneX) < 1.5 || Math.abs(candX - v.aiTargetLaneX) > 4.6) continue;
+        let laneClear = true;
+        let candMinGap = 75;
+        for (let i = 0; i < allVehicles.length; i++) {
+          const other = allVehicles[i];
+          if (other === v || (other.x < 0) !== travellingSouth || Math.abs(other.x) > 19) continue;
+          if (Math.abs(other.x - candX) > 2.6) continue;
+          const along = (other.z - v.z) * myDirZ;
+          const lenSum = vHalfL + other.spec.length * 0.5;
+          // Ensure adjacent lane is open beside us and ahead
+          if (along > -(lenSum + 8) && along < lenSum + 14) {
+            laneClear = false;
+            break;
+          }
+          if (along > 0) candMinGap = Math.min(candMinGap, along - lenSum);
+        }
+        if (laneClear && candMinGap > bestGap + 12) {
+          bestGap = candMinGap;
+          bestLane = candX;
+        }
+      }
+      if (bestLane !== v.aiTargetLaneX) {
+        v.aiTargetLaneX = bestLane;
+        v.aiTimer = 3.5 + Math.random() * 2.0;
+      } else {
+        v.aiTimer = 0.8;
+      }
+    }
+
+    // Calculate polite target speed with safe following distance
+    let targetSpeed = v.aiDesiredSpeed;
+    const safeGap = Math.max(11, speed * 0.85);
+    if (blockerGap < 42) {
+      if (blockerGap <= 7) {
+        targetSpeed = 0;
+      } else if (blockerGap < safeGap) {
+        targetSpeed = Math.min(targetSpeed, blockerSpeed * Math.max(0.2, (blockerGap - 5) / safeGap));
+      } else {
+        targetSpeed = Math.min(targetSpeed, blockerSpeed + (blockerGap - safeGap) * 0.35);
+      }
+    }
+
+    const targetX = THREE.MathUtils.clamp(v.aiTargetLaneX, minX, maxX);
+    const dirHeading = travellingSouth ? Math.PI : 0;
+    const errX = targetX - v.x;
+    // Calm, realistic highway steering gain
+    const steerAngleGoal = travellingSouth
+      ? THREE.MathUtils.clamp(errX * 0.068, -0.32, 0.32)
+      : THREE.MathUtils.clamp(-errX * 0.068, -0.32, 0.32);
+    const desiredYaw = dirHeading + steerAngleGoal;
+    let dYaw = desiredYaw - v.yaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+
+    const spdErr = targetSpeed - speed;
+    const throttle = spdErr > 0.6 ? THREE.MathUtils.clamp(0.18 + spdErr * 0.08, 0.16, 0.72) : spdErr > -1.2 ? 0.14 : 0;
+    const brake = blockerGap <= 7 && speed > 1.5
+      ? 0.9
+      : spdErr < -2.2
+        ? THREE.MathUtils.clamp((-spdErr - 2.2) * 0.085, 0.08, 0.78)
+        : 0;
+
+    return {
+      throttle,
+      brake,
+      steer: THREE.MathUtils.clamp(-dYaw * 2.2, -0.65, 0.65),
+      handbrake: false,
+    };
   }
 
   private steerTowardWithAiAvoidance(
@@ -2214,9 +2615,10 @@ export class CrashLabEngine {
       const deadFar = (tv.engineStalled || tv.flipped) && Math.abs(dz) > 95;
       if (!tooFarBehind && !tooFarAhead && !deadFar) continue;
 
-      // Keep recycled highway cars going the right way on your carriageway (no wrong-way spawns)
+      // Keep recycled highway cars on the right carriageway side without crossing the median
+      const isNormalMw = this.trafficMode === 'traffic';
       const makeWrongWay = false;
-      const oncomingSide = this.trafficMode !== 'mayhem' && Math.random() < 0.25;
+      const oncomingSide = isNormalMw ? tv.aiOncomingSide : false;
       const lanePool = oncomingSide ? MOTORWAY_LANES_SOUTH : MOTORWAY_LANES_NORTH;
 
       // Pick a lane & Z slot clear of other AI cars so recycled cars never spawn inside each other
@@ -2224,9 +2626,9 @@ export class CrashLabEngine {
       let nextZ = p.z - (115 + Math.random() * 85);
       for (let attempt = 0; attempt < 6; attempt++) {
         const candLane = lanePool[Math.floor(Math.random() * lanePool.length)];
-        const spawnOffset = !makeWrongWay && !oncomingSide && Math.random() < 0.26
-          ? 24 + Math.random() * 20 // right behind player for tailgater / weaver
-          : -(115 + Math.random() * 85); // ahead of player
+        const spawnOffset = !isNormalMw && !makeWrongWay && !oncomingSide && Math.random() < 0.26
+          ? 24 + Math.random() * 20 // right behind player for mayhem tailgater / weaver
+          : -(115 + Math.random() * 110); // smoothly ahead of player
         let candZ = p.z + spawnOffset;
         if (candZ < -MOTORWAY_WRAP_Z + 12) candZ += MOTORWAY_WRAP_Z * 2;
         if (candZ > MOTORWAY_WRAP_Z - 12) candZ -= MOTORWAY_WRAP_Z * 2;
@@ -2235,7 +2637,7 @@ export class CrashLabEngine {
         for (let j = 0; j < this.trafficVehicles.length; j++) {
           const other = this.trafficVehicles[j];
           if (other === tv) continue;
-          if (Math.abs(other.x - candLane) < 3.6 && Math.abs(other.z - candZ) < 30) {
+          if (Math.abs(other.x - candLane) < 3.6 && Math.abs(other.z - candZ) < 34) {
             blocked = true;
             break;
           }
@@ -2260,14 +2662,23 @@ export class CrashLabEngine {
       tv.aiOncomingSide = oncomingSide;
       tv.aiTargetLaneX = lane;
       tv.aiBrakeCheckActive = false;
-      const spawnedBehind = nextZ > p.z;
-      const roles: Array<VehicleBody['aiRole']> = spawnedBehind
-        ? ['tailgater', 'weaver', 'rammer']
-        : ['cutoff', 'brakechecker', 'rammer', 'swerver', 'blocker'];
-      tv.aiRole = makeWrongWay ? 'wrongway' : roles[Math.floor(Math.random() * roles.length)];
-      tv.aiDesiredSpeed = makeWrongWay ? 34 + Math.random() * 10 : spawnedBehind ? 40 + Math.random() * 12 : 28 + Math.random() * 14;
-      tv.vz = (travellingSouth ? 1 : -1) * tv.aiDesiredSpeed * 0.78;
-      tv.aiTimer = 3.5 + Math.random() * 3.0;
+      tv.trafficWaypoint = 0;
+      if (isNormalMw) {
+        // Assign natural highway cruising speed per lane (slow outer, faster inner)
+        const laneIdx = Math.abs(lane) < 6 ? 0 : Math.abs(lane) < 10 ? 1 : 2;
+        tv.aiDesiredSpeed = tv.spec.id === 'bus' ? 21 : (laneIdx === 0 ? 22 : laneIdx === 1 ? 26.5 : 32) + Math.random() * 2.5;
+        tv.vz = (travellingSouth ? 1 : -1) * tv.aiDesiredSpeed * 0.92;
+        tv.aiTimer = 2.5 + Math.random() * 2.5;
+      } else {
+        const spawnedBehind = nextZ > p.z;
+        const roles: Array<VehicleBody['aiRole']> = spawnedBehind
+          ? ['tailgater', 'weaver', 'rammer']
+          : ['cutoff', 'brakechecker', 'rammer', 'swerver', 'blocker'];
+        tv.aiRole = makeWrongWay ? 'wrongway' : roles[Math.floor(Math.random() * roles.length)];
+        tv.aiDesiredSpeed = makeWrongWay ? 34 + Math.random() * 10 : spawnedBehind ? 40 + Math.random() * 12 : 28 + Math.random() * 14;
+        tv.vz = (travellingSouth ? 1 : -1) * tv.aiDesiredSpeed * 0.78;
+        tv.aiTimer = 3.5 + Math.random() * 3.0;
+      }
       tv.damage = this.emptyDamage();
       tv.onFire = false;
       tv.engineStalled = false;
@@ -2299,7 +2710,7 @@ export class CrashLabEngine {
 
   private stepVehicle(v: VehicleBody, dt: number) {
     const spec = v.spec;
-    const ctrl = this.getCombinedControl(v);
+    const ctrl = this.getCombinedControl(v, v.isPlayer ? dt : 0);
 
     const cosY = Math.cos(v.yaw);
     const sinY = Math.sin(v.yaw);
@@ -2958,7 +3369,7 @@ export class CrashLabEngine {
       const localPt = this._v1.set(rx * rightX + rz * rightZ, 0.04, -(rx * fwdX + rz * fwdZ));
       const localNorm = this._v2.set(hitNx * rightX + hitNz * rightZ, 0.08, -(hitNx * fwdX + hitNz * fwdZ)).normalize();
       const localTan = this._v3.set(tx * rightX + tz * rightZ, 0, -(tx * fwdX + tz * fwdZ)).normalize();
-      this.applyStructuralDamage(v, localPt, localNorm, impactSpeed, scrapeSpeed, localTan, hitWx, hitWz);
+      this.applyStructuralDamage(v, localPt, localNorm, impactSpeed, scrapeSpeed, localTan, hitWx, hitWz, 'wall');
     }
   }
 
@@ -3023,8 +3434,10 @@ export class CrashLabEngine {
     const vt = relVx * tx + relVz * tz;
     const scrapeSpeed = Math.abs(vt);
     if (impactSpeed > 0.45 || scrapeSpeed > 1.6) {
-      this.deformCarFromWorldHit(a, hitWx, hitWz, -nx, -nz, impactSpeed * (0.45 + shareA * 0.9), scrapeSpeed, tx, tz);
-      this.deformCarFromWorldHit(b, hitWx, hitWz, nx, nz, impactSpeed * (0.45 + shareB * 0.9), scrapeSpeed, tx, tz);
+      const roleForB = this.trafficMode === 'mayhem' || this.trafficMode === 'pursuit' ? b.aiRole : undefined;
+      const roleForA = this.trafficMode === 'mayhem' || this.trafficMode === 'pursuit' ? a.aiRole : undefined;
+      this.deformCarFromWorldHit(a, hitWx, hitWz, -nx, -nz, impactSpeed * (0.45 + shareA * 0.9), scrapeSpeed, tx, tz, roleForB);
+      this.deformCarFromWorldHit(b, hitWx, hitWz, nx, nz, impactSpeed * (0.45 + shareB * 0.9), scrapeSpeed, tx, tz, roleForA);
     }
   }
 
@@ -3037,7 +3450,8 @@ export class CrashLabEngine {
     impactSpeed: number,
     scrapeSpeed: number,
     tx: number,
-    tz: number
+    tz: number,
+    otherAiRole?: string
   ) {
     const cosY = Math.cos(v.yaw);
     const sinY = Math.sin(v.yaw);
@@ -3050,7 +3464,7 @@ export class CrashLabEngine {
     const localPt = this._v1.set(rx * rightX + rz * rightZ, 0.06, -(rx * fwdX + rz * fwdZ));
     const localDir = this._v2.set(inwardNx * rightX + inwardNz * rightZ, 0.08, -(inwardNx * fwdX + inwardNz * fwdZ)).normalize();
     const localTan = this._v3.set(tx * rightX + tz * rightZ, 0, -(tx * fwdX + tz * fwdZ)).normalize();
-    this.applyStructuralDamage(v, localPt, localDir, impactSpeed, scrapeSpeed, localTan, hitWx, hitWz);
+    this.applyStructuralDamage(v, localPt, localDir, impactSpeed, scrapeSpeed, localTan, hitWx, hitWz, 'vehicle', otherAiRole);
   }
 
   private applyStructuralDamage(
@@ -3061,7 +3475,9 @@ export class CrashLabEngine {
     scrapeSpeed: number,
     localTan?: THREE.Vector3,
     hitWx?: number,
-    hitWz?: number
+    hitWz?: number,
+    crashSource: 'wall' | 'vehicle' = 'wall',
+    otherAiRole?: string
   ) {
     const normSpeed = THREE.MathUtils.clamp(impactSpeed / 24, 0.03, 1.35);
     const scrapeStrength = THREE.MathUtils.clamp((scrapeSpeed - 1.2) / 28, 0, 0.28);
@@ -3097,6 +3513,20 @@ export class CrashLabEngine {
       zone = 'roof';
       v.damage.roof = Math.min(1, v.damage.roof + normSpeed * 0.42);
       v.damage.glass = Math.min(1, v.damage.glass + normSpeed * 0.5);
+    }
+
+    if (v.isPlayer && this.fsd.isEnabled() && impactSpeed > 1.4) {
+      this.fsd.recordCrash({
+        mapId: this.mapId,
+        x: v.x,
+        z: v.z,
+        speedMs: Math.hypot(v.vx, v.vz),
+        impactSpeedMs: impactSpeed,
+        zone,
+        source: crashSource,
+        surface: v.surface,
+        otherAiRole,
+      });
     }
 
     v.visual.deformVertexImpact(localPt, localDir, strength, radius, zone, localTan, scrapeStrength);
@@ -3416,6 +3846,8 @@ export class CrashLabEngine {
       engineStalled: v.engineStalled,
       flipped: v.flipped,
       hazardsOn: this.hazardsOn,
+      turnSignal: this.turnSignal,
+      turnBlinkOn: this.signalBlinkOn,
       lastImpactG: this.lastImpactG,
       lastImpactSpeedKmh: this.lastImpactSpeedKmh,
       lastImpactZone: this.lastImpactZone,
@@ -3443,6 +3875,7 @@ export class CrashLabEngine {
       gamepadConnected: this.gamepadConnected,
       gamepadName: this.gamepadName,
       lowPowerMode: this.lowPowerMode,
+      fsd: this.fsd.getHudState(this.mapId, v.x),
     });
   }
 
@@ -3465,6 +3898,7 @@ export class CrashLabEngine {
 
     for (const v of this.vehicles) v.visual.dispose();
     this.propDisposables.forEach((d) => d.dispose());
+    this.fsd.dispose();
     this.vfx.dispose();
     this.world.dispose();
     this.sky.dispose();

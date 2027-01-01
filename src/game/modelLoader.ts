@@ -43,12 +43,12 @@ export const MODEL_URLS: Record<VehicleType, string> = {
 };
 
 /** Exact verified Y-rotation so each GLB model faces -Z (CrashLab forward). */
-const MODEL_ROT_Y: Record<VehicleType, number | 'auto-g63' | 'auto-bmw'> = {
+const MODEL_ROT_Y: Record<VehicleType, number | 'auto-g63'> = {
   hatch: -Math.PI / 2, // Tata Altroz: headlights at -X -> -Z
   sedan: Math.PI, // Audi S4 B8.5: headlights at +Z -> -Z
   coupe: Math.PI, // Porsche 911 GT3 RS: hood at +Z, wing at -Z -> -Z
   muscle: Math.PI / 2, // Ford Mustang: headlights at +X -> -Z
-  rally: 'auto-bmw', // BMW M3 E30: detect from headlights vs taillights
+  rally: Math.PI, // BMW M3 E30: front steered wheels at +Z (1.350), rear at -Z (-1.241) -> -Z
   suv: 'auto-g63', // Mercedes-AMG G 63: detect from FL vs RL wheels
   truck: Math.PI, // Jeep Off-Road: headlights (mat2) at +Z -> -Z
   van: Math.PI / 2, // Cargo Van: headlights at +X -> -Z
@@ -177,33 +177,6 @@ function detectOrientationByObjects(
   return dx > 0 ? Math.PI / 2 : -Math.PI / 2;
 }
 
-function detectOrientationByMat(
-  instance: THREE.Object3D,
-  frontMatRe: RegExp,
-  rearMatRe: RegExp
-): number {
-  const fBox = new THREE.Box3();
-  const rBox = new THREE.Box3();
-  instance.traverse((obj) => {
-    if (!(obj as THREE.Mesh).isMesh) return;
-    const mesh = obj as THREE.Mesh;
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const m of mats) {
-      if (frontMatRe.test(m.name)) fBox.expandByObject(mesh);
-      if (rearMatRe.test(m.name)) rBox.expandByObject(mesh);
-    }
-  });
-  if (fBox.isEmpty() || rBox.isEmpty()) return 0;
-  const fC = fBox.getCenter(new THREE.Vector3());
-  const rC = rBox.getCenter(new THREE.Vector3());
-  const dx = fC.x - rC.x;
-  const dz = fC.z - rC.z;
-  if (Math.abs(dz) >= Math.abs(dx)) {
-    return dz > 0 ? Math.PI : 0;
-  }
-  return dx > 0 ? Math.PI / 2 : -Math.PI / 2;
-}
-
 export async function loadCarModel(
   spec: VehicleSpec,
   textures: ProceduralTextures,
@@ -238,14 +211,60 @@ export async function loadCarModel(
       (n) => n === '3DWheel Front L',
       (n) => n === '3DWheel Rear L'
     );
-  } else if (rotSpec === 'auto-bmw') {
-    instance.rotation.y = detectOrientationByMat(
-      instance,
-      /BMW_E30_M3_LENS/i,
-      /BMW_E30_M3_TAILLIGHT/i
-    );
   } else {
     instance.rotation.y = rotSpec;
+  }
+
+  // Ford Mustang GT: strip two giant duplicate black wheel blobs baked directly into BODY/matte
+  // on the right side (z=+0.58..+1.32, y=-0.19..+0.75) BEFORE measuring bounds/scaling/grounding!
+  if (spec.id === 'muscle') {
+    instance.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const m = obj as THREE.Mesh;
+      const matName = Array.isArray(m.material) ? m.material[0]?.name || '' : m.material?.name || '';
+      if (matName !== 'matte') return;
+      let pNode = obj.parent;
+      let inWheel = false;
+      while (pNode) {
+        if (/^wheel/i.test(pNode.name)) { inWheel = true; break; }
+        pNode = pNode.parent;
+      }
+      if (inWheel) return;
+
+      const geo = m.geometry;
+      const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
+      const idx = geo.index;
+      if (!pos || !idx) return;
+      const kept: number[] = [];
+      for (let t = 0; t < idx.count; t += 3) {
+        const i0 = idx.getX(t);
+        const i1 = idx.getX(t + 1);
+        const i2 = idx.getX(t + 2);
+        const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+        const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+        const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+        // Outer face/barrel of right-side ghost discs (z > 1.14 or y < 0.14)
+        if (z0 > 1.14 || z1 > 1.14 || z2 > 1.14 || y0 < 0.14 || y1 < 0.14 || y2 < 0.14) continue;
+        // Inner circular cap of the two ghost discs (z ~ 0.58..0.63 around x=+1.505 or x=-1.345)
+        const allInnerZ = z0 > 0.56 && z0 < 0.64 && z1 > 0.56 && z1 < 0.64 && z2 > 0.56 && z2 < 0.64;
+        if (allInnerZ) {
+          const cx = (x0 + x1 + x2) / 3;
+          const cy = (y0 + y1 + y2) / 3;
+          const dFront = Math.hypot(cx - 1.505, cy - 0.275);
+          const dRear = Math.hypot(cx + 1.345, cy - 0.275);
+          if (dFront < 0.50 || dRear < 0.50) continue;
+        }
+        kept.push(i0, i1, i2);
+      }
+      if (kept.length < idx.count) {
+        const cleanGeo = geo.clone();
+        cleanGeo.setIndex(kept);
+        cleanGeo.computeBoundingBox();
+        cleanGeo.computeBoundingSphere();
+        m.geometry = cleanGeo;
+        disposables.push(cleanGeo);
+      }
+    });
   }
 
   // Uniformly scale to match CrashLab physics length & ground tires flush
@@ -961,19 +980,27 @@ export async function loadCarModel(
       );
     }
   } else if (spec.id === 'muscle') {
-    // Ford Mustang GT: fix misaligned GLB wheel sub-meshes before building spin pivots!
-    // In ford_mustang.glb, `metal` (tire tread/barrel cylinder) is shifted +0.068m vertically
-    // above `matte`/`gloss`, `gloss` spokes are offset sideways, `matte` on wheel0/2 is slightly
-    // oval (rx=0.370 vs ry=0.351), and `metal` uses bright silver instead of dark rubber tread.
-    const mustangTreadMat = new THREE.MeshStandardMaterial({
-      color: 0x15171b,
-      roughness: 0.88,
-      metalness: 0.08,
+    // Ford Mustang GT: fix wheel geometry & materials before building spin pivots!
+    // - `wheel*/metal` is a solid closed 3D cylinder (capPos=158, capNeg=158) that completely
+    //   covers the real spokes/rim when rendered -> hide it!
+    // - `wheel*/gloss` is the real 5-spoke rim & center cap (raw material is near-black [0.02])
+    //   -> give it a crisp metallic alloy finish so spokes are clearly visible!
+    // - `wheel0/2` (front) `matte` tires are slightly oval (0.740 x 0.702) and oversized in width
+    //   (0.402m vs rear 0.289m) -> round them & narrow to match rear width flush with spokes.
+    const mustangRimMat = new THREE.MeshStandardMaterial({
+      color: 0x8e96a2,
+      roughness: 0.22,
+      metalness: 0.88,
+      envMapIntensity: 1.45,
     });
-    disposables.push(mustangTreadMat);
+    const mustangTireMat = new THREE.MeshStandardMaterial({
+      color: 0x181a1f,
+      roughness: 0.88,
+      metalness: 0.05,
+    });
+    disposables.push(mustangRimMat, mustangTireMat);
 
     const mCenter = new THREE.Vector3();
-    const mSize = new THREE.Vector3();
     const tCenter = new THREE.Vector3();
     const tSize = new THREE.Vector3();
 
@@ -981,7 +1008,6 @@ export async function loadCarModel(
       let matteMesh: THREE.Mesh | null = null;
       let glossMesh: THREE.Mesh | null = null;
       let metalMesh: THREE.Mesh | null = null;
-      const spinObjs: THREE.Object3D[] = [];
 
       node.traverse((child) => {
         if (!(child as THREE.Mesh).isMesh) return;
@@ -991,74 +1017,62 @@ export async function loadCarModel(
         if (key.includes('matte')) matteMesh = m;
         else if (key.includes('gloss')) glossMesh = m;
         else if (key.includes('metal')) metalMesh = m;
-        spinObjs.push(m);
       });
-      if (spinObjs.length === 0) continue;
+      if (!matteMesh && !glossMesh) continue;
+
+      // Hide solid capped cylinder that blocks the wheel face
+      if (metalMesh) {
+        (metalMesh as THREE.Mesh).visible = false;
+      }
+
+      const isWideFront = node.name === 'wheel0' || node.name === 'wheel2';
+      const isRightSide = node.name === 'wheel2' || node.name === 'wheel3';
 
       if (matteMesh) {
         const mm = matteMesh as THREE.Mesh;
+        mm.material = mustangTireMat;
         mm.geometry.computeBoundingBox();
         if (mm.geometry.boundingBox) {
           mm.geometry.boundingBox.getCenter(tCenter);
           mm.geometry.boundingBox.getSize(tSize);
 
-          // Make slightly oval front tires (wheel0/2: 0.740 x 0.702) perfectly round around tCenter
-          if (tSize.x > tSize.y * 1.02 && tSize.y > 0.2) {
-            const roundScaleX = tSize.y / tSize.x;
-            const g = mm.geometry.clone();
-            g.translate(-tCenter.x, -tCenter.y, -tCenter.z);
-            g.scale(roundScaleX, 1, 1);
-            g.translate(tCenter.x, tCenter.y, tCenter.z);
-            g.computeBoundingBox();
-            mm.geometry = g;
-            disposables.push(g);
+          const g = mm.geometry.clone();
+          g.translate(-tCenter.x, -tCenter.y, -tCenter.z);
+          const roundScaleX = tSize.x > tSize.y * 1.02 && tSize.y > 0.2 ? tSize.y / tSize.x : 1;
+          // Narrow oversized front tires (0.402m) to match rear width (~0.295m)
+          const widthScaleZ = isWideFront && tSize.z > 0.34 ? 0.295 / tSize.z : 1;
+          if (roundScaleX !== 1 || widthScaleZ !== 1) {
+            g.scale(roundScaleX, 1, widthScaleZ);
           }
+          g.translate(tCenter.x, tCenter.y, tCenter.z);
+          g.computeBoundingBox();
+          mm.geometry = g;
+          disposables.push(g);
 
-          // Re-center spokes (`gloss`) strictly on the tire center (fixes 2.2cm sideways wobble)
+          // Re-center spokes (`gloss`) on tire center, align Z flush with narrowed front sidewall,
+          // and apply bright metallic alloy finish so spokes stand out crisply!
           if (glossMesh) {
             const gm = glossMesh as THREE.Mesh;
+            gm.material = mustangRimMat;
             gm.geometry.computeBoundingBox();
             if (gm.geometry.boundingBox) {
               gm.geometry.boundingBox.getCenter(mCenter);
-              gm.geometry.boundingBox.getSize(mSize);
-              const g = gm.geometry.clone();
-              g.translate(tCenter.x - mCenter.x, tCenter.y - mCenter.y, 0);
-              g.computeBoundingBox();
-              gm.geometry = g;
-              disposables.push(g);
+              const shiftZ = isWideFront && widthScaleZ !== 1 ? (isRightSide ? -0.042 : 0.042) : 0;
+              const gg = gm.geometry.clone();
+              gg.translate(tCenter.x - mCenter.x, tCenter.y - mCenter.y, shiftZ);
+              gg.computeBoundingBox();
+              gm.geometry = gg;
+              disposables.push(gg);
             }
           }
-
-          // Re-center barrel/tread band (`metal`) vertically & horizontally onto tire center
-          // (fixes 6.8cm vertical bulge sticking out the top of every wheel!) and darken tread
-          if (metalMesh) {
-            const rm = metalMesh as THREE.Mesh;
-            rm.geometry.computeBoundingBox();
-            if (rm.geometry.boundingBox) {
-              rm.geometry.boundingBox.getCenter(mCenter);
-              rm.geometry.boundingBox.getSize(mSize);
-              const g = rm.geometry.clone();
-              g.translate(-mCenter.x, -mCenter.y, -mCenter.z);
-              const fitXY = Math.min(1, (tSize.y * 0.992) / Math.max(0.1, Math.max(mSize.x, mSize.y)));
-              g.scale(fitXY, fitXY, 1);
-              g.translate(tCenter.x, tCenter.y, mCenter.z);
-              g.computeBoundingBox();
-              rm.geometry = g;
-              rm.material = mustangTreadMat;
-              disposables.push(g);
-            }
-          }
-
         }
       }
 
       // Build spin pivot strictly from the true circular tire (`matte`) so zero wobble occurs
-      const pivotSource: THREE.Object3D[] = matteMesh ? [matteMesh] : spinObjs;
+      const pivotSource: THREE.Object3D[] = matteMesh ? [matteMesh] : [glossMesh!];
       const built = buildCarAlignedWheelFromObjects(pivotSource, [], container, wheelsRoot, true, `muscle_${node.name}`);
       if (built) {
-        for (const obj of spinObjs) {
-          if (obj !== matteMesh) built.spinPivot.attach(obj);
-        }
+        if (glossMesh && matteMesh) built.spinPivot.attach(glossMesh);
         assignWheelByQuadrant(built);
       }
     }
