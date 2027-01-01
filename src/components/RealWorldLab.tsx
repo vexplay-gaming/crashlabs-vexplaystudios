@@ -567,11 +567,10 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
 
       // Online imitation learning from 2k19 video
       if (!v.paused && learn2k19EnabledRef.current) {
-        const clipId = selectedClipId ?? 'custom_2k19';
         const updated = learnFrom2k19Frame(learnedParamsRef.current, {
-          clipId,
+          clipId: '2k19_video',
           humanSpeedKmh: activeCal.egoSpeedKmh,
-          humanSteeringDeg: sampledSteer,
+          humanSteeringDeg: activeTel?.steeringDeg ?? null,
           plan,
           tracks,
           lanes: fusedLanes,
