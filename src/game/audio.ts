@@ -130,7 +130,7 @@ export class CrashAudioEngine {
   public setMuted(muted: boolean) {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, this.ctx.currentTime, 0.04);
+      this.safeSetTarget(this.masterGain.gain, muted ? 0 : 0.42, this.ctx.currentTime, 0.04);
     }
   }
 
@@ -138,13 +138,18 @@ export class CrashAudioEngine {
     if (!this.ctx || !this.hornGain || !this.hornOsc1 || !this.hornOsc2) return;
     const t = this.ctx.currentTime;
     if (isHeavy) {
-      this.hornOsc1.frequency.setTargetAtTime(146, t, 0.02);
-      this.hornOsc2.frequency.setTargetAtTime(185, t, 0.02);
+      this.safeSetTarget(this.hornOsc1.frequency, 146, t, 0.02);
+      this.safeSetTarget(this.hornOsc2.frequency, 185, t, 0.02);
     } else {
-      this.hornOsc1.frequency.setTargetAtTime(415, t, 0.02);
-      this.hornOsc2.frequency.setTargetAtTime(523, t, 0.02);
+      this.safeSetTarget(this.hornOsc1.frequency, 415, t, 0.02);
+      this.safeSetTarget(this.hornOsc2.frequency, 523, t, 0.02);
     }
-    this.hornGain.gain.setTargetAtTime(active && !this.muted ? (isHeavy ? 0.28 : 0.18) : 0, t, 0.03);
+    this.safeSetTarget(this.hornGain.gain, active && !this.muted ? (isHeavy ? 0.28 : 0.18) : 0, t, 0.03);
+  }
+
+  private safeSetTarget(param: AudioParam | null | undefined, value: number, time: number, tc: number) {
+    if (!param || !Number.isFinite(value) || !Number.isFinite(time) || !Number.isFinite(tc)) return;
+    this.safeSetTarget(param, value, time, tc);
   }
 
   public updateContinuous(
@@ -197,26 +202,26 @@ export class CrashAudioEngine {
     const freq = (baseFreq + rpmRatio * (maxFreq - baseFreq)) * pitchScale;
     const stutter = engineDamage > 0.52 ? 1 - Math.sin(t * 28) * 0.16 * engineDamage : 1;
 
-    this.engineOsc1.frequency.setTargetAtTime(freq * stutter, t, 0.03);
-    this.engineOsc2.frequency.setTargetAtTime(freq * ratio2 * stutter, t, 0.03);
-    this.engineFilter.frequency.setTargetAtTime((baseFilter + rpmRatio * 980 + throttle * 450) * pitchScale, t, 0.05);
+    this.safeSetTarget(this.engineOsc1.frequency, freq * stutter, t, 0.03);
+    this.safeSetTarget(this.engineOsc2.frequency, freq * ratio2 * stutter, t, 0.03);
+    this.safeSetTarget(this.engineFilter.frequency, (baseFilter + rpmRatio * 980 + throttle * 450) * pitchScale, t, 0.05);
 
     const engVol =
       isPlaying && !engineStalled
         ? (0.09 + throttle * 0.085 + rpmRatio * 0.075) * (1 - engineDamage * 0.25)
         : 0;
-    this.engineGain.gain.setTargetAtTime(engVol, t, 0.05);
+    this.safeSetTarget(this.engineGain.gain, engVol, t, 0.05);
 
     if (this.skidGain && this.skidFilter) {
       const clampedSkid = Math.min(1, Math.max(0, skidIntensity));
-      this.skidFilter.frequency.setTargetAtTime((1150 + clampedSkid * 620) * pitchScale, t, 0.04);
-      this.skidGain.gain.setTargetAtTime(isPlaying ? clampedSkid * 0.16 : 0, t, 0.04);
+      this.safeSetTarget(this.skidFilter.frequency, (1150 + clampedSkid * 620) * pitchScale, t, 0.04);
+      this.safeSetTarget(this.skidGain.gain, isPlaying ? clampedSkid * 0.16 : 0, t, 0.04);
     }
 
     if (this.scrapeGain && this.scrapeFilter) {
       const clampedScrape = Math.min(1, Math.max(0, scrapeIntensity));
-      this.scrapeFilter.frequency.setTargetAtTime((1900 + Math.sin(t * 37) * 550) * pitchScale, t, 0.02);
-      this.scrapeGain.gain.setTargetAtTime(isPlaying ? clampedScrape * 0.24 : 0, t, 0.03);
+      this.safeSetTarget(this.scrapeFilter.frequency, (1900 + Math.sin(t * 37) * 550) * pitchScale, t, 0.02);
+      this.safeSetTarget(this.scrapeGain.gain, isPlaying ? clampedScrape * 0.24 : 0, t, 0.03);
     }
   }
 
