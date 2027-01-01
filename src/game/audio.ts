@@ -159,6 +159,12 @@ export class CrashAudioEngine {
     engineStalled = false
   ) {
     if (!this.ctx || !this.engineGain || !this.engineOsc1 || !this.engineOsc2 || !this.engineFilter) return;
+    rpmRatio = Number.isFinite(rpmRatio) ? Math.max(0, Math.min(1.5, rpmRatio)) : 0;
+    throttle = Number.isFinite(throttle) ? Math.max(0, Math.min(1, throttle)) : 0;
+    skidIntensity = Number.isFinite(skidIntensity) ? Math.max(0, Math.min(1, skidIntensity)) : 0;
+    scrapeIntensity = Number.isFinite(scrapeIntensity) ? Math.max(0, Math.min(1, scrapeIntensity)) : 0;
+    engineDamage = Number.isFinite(engineDamage) ? Math.max(0, Math.min(1, engineDamage)) : 0;
+    slowMoFactor = Number.isFinite(slowMoFactor) ? Math.max(0.1, Math.min(2, slowMoFactor)) : 1;
     const t = this.ctx.currentTime;
     const pitchScale = 0.48 + slowMoFactor * 0.52;
 
