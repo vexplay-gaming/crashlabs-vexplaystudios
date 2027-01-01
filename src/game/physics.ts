@@ -2151,6 +2151,9 @@ export class CrashLabEngine {
         steer: collabSteer,
         handbrake: manualHandbrake,
       };
+      if (manualBrake > 0.85 && v.speed > 8) {
+        this.vibrateGamepad(0.25, 0.65, 90);
+      }
     }
 
     return {
@@ -2436,6 +2439,9 @@ export class CrashLabEngine {
     if (brake === 0 && Math.abs(dYaw) > (aggressive ? 1.3 : 0.7)) {
       throttle = Math.min(throttle, aggressive ? 0.52 : 0.35);
       if (!aggressive && Math.abs(dYaw) > 1.2) brake = 0.3;
+      if (manualBrake > 0.85 && v.speed > 8) {
+        this.vibrateGamepad(0.25, 0.65, 90);
+      }
     }
 
     return {
@@ -3871,6 +3877,9 @@ export class CrashLabEngine {
       v.damage.glass = Math.min(1, v.damage.glass + normSpeed * 0.5);
     }
 
+    if (v.isPlayer && impactSpeed > 3.5) {
+      this.vibrateGamepad(0.95, 0.7, 220);
+    }
     if (v.isPlayer && (this.fsd.isEnabled() || this.fsdV4.isLearningMode() || this.fsdV5.isLearningMode()) && impactSpeed > 1.4) {
       const target = this.fsdV5.isLearningMode() ? this.fsdV5 : this.fsdV4.isLearningMode() ? this.fsdV4 : this.fsd;
       target.recordCrash({
@@ -4177,6 +4186,24 @@ export class CrashLabEngine {
     this.camera.lookAt(this.camLook);
   }
 
+  private checkBlindSpot(side: 'left' | 'right'): boolean {
+    const pv = this.playerVehicle;
+    const cos = Math.cos(pv.yaw);
+    const sin = Math.sin(pv.yaw);
+    for (const tv of this.traffic) {
+      if (!tv.active) continue;
+      const dx = tv.x - pv.x;
+      const dz = tv.z - pv.z;
+      const fwd = dx * sin + dz * cos;
+      const lat = dx * cos - dz * sin;
+      if (Math.abs(fwd) < 7.5) {
+        if (side === 'left' && lat > 1.6 && lat < 4.5) return true;
+        if (side === 'right' && lat < -1.6 && lat > -4.5) return true;
+      }
+    }
+    return false;
+  }
+
   private getNearbyRamp(): { name: string; kind: 'merge' | 'exit'; distM: number } | null {
     const dests = NAV_DESTINATIONS[this.mapId];
     if (!dests) return null;
@@ -4226,6 +4253,8 @@ export class CrashLabEngine {
       turnSignal: this.turnSignal,
       nearbyRamp: this.getNearbyRamp(),
       copilotAssist: this.copilotAssist,
+      blindSpotLeft: this.checkBlindSpot('left'),
+      blindSpotRight: this.checkBlindSpot('right'),
       turnBlinkOn: this.signalBlinkOn,
       lastImpactG: this.lastImpactG,
       lastImpactSpeedKmh: this.lastImpactSpeedKmh,

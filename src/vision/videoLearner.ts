@@ -2,7 +2,7 @@ import { LaneEstimate, ShadowPlanOutput, TrackedObject } from './types';
 
 export const VIDEO_LEARNER_STORAGE_KEY = 'crashlab_2k19_learned_v1';
 
-export type Situation2k19Kind = 'lead-close' | 'lead-follow' | 'curve' | 'free-cruise';
+export type Situation2k19Kind = 'lead-close' | 'lead-follow' | 'curve' | 'merge-exit' | 'free-cruise';
 
 export interface Learned2k19Event {
   situation: Situation2k19Kind;
@@ -184,14 +184,19 @@ export function learnFrom2k19Frame(
   }
 
   // 5. Record representative 2k19 situation snapshot every ~15 frames
+  const isMergeOrExit =
+    Math.abs(plan.selectedOffsetM) >= 1.5 ||
+    (humanSteeringDeg !== null && Math.abs(humanSteeringDeg) > 2.5);
   const situation: Situation2k19Kind =
     lead && lead.zM < 18
       ? 'lead-close'
-      : lead
-        ? 'lead-follow'
-        : absCurv > 0.005
-          ? 'curve'
-          : 'free-cruise';
+      : isMergeOrExit
+        ? 'merge-exit'
+        : lead
+          ? 'lead-follow'
+          : absCurv > 0.005
+            ? 'curve'
+            : 'free-cruise';
   if (next.framesLearned % 15 === 1) {
     const snap: Learned2k19Event = {
       situation,

@@ -67,6 +67,8 @@ const INITIAL_HUD: HudSnapshot = {
   turnSignal: 'off',
   nearbyRamp: null,
   copilotAssist: true,
+  blindSpotLeft: false,
+  blindSpotRight: false,
   turnBlinkOn: false,
   lastImpactG: 0,
   lastImpactSpeedKmh: 0,
@@ -347,8 +349,24 @@ export default function App() {
             </div>
           </div>
 
-          {/* Tesla-style Dashboard: Speed / PRND / Unit Toggle */}
-          <div className="hud-surface rounded-xl px-4 py-2.5 min-w-[176px] flex flex-col justify-between border border-white/15 bg-slate-950/85 shadow-lg">
+          {/* Tesla-style Dashboard: Speed / PRND / Unit Toggle + Blind-Spot Arcs */}
+          <div className="relative hud-surface rounded-xl px-4 py-2.5 min-w-[176px] flex flex-col justify-between border border-white/15 bg-slate-950/85 shadow-lg overflow-hidden">
+            {hud.blindSpotLeft && (
+              <div
+                className={`absolute left-0 top-1 bottom-1 w-1 rounded-r ${
+                  hud.turnSignal === 'left' ? 'bg-red-500 animate-pulse' : 'bg-amber-400/80'
+                }`}
+                title="Blind-spot vehicle on left"
+              />
+            )}
+            {hud.blindSpotRight && (
+              <div
+                className={`absolute right-0 top-1 bottom-1 w-1 rounded-l ${
+                  hud.turnSignal === 'right' ? 'bg-red-500 animate-pulse' : 'bg-amber-400/80'
+                }`}
+                title="Blind-spot vehicle on right"
+              />
+            )}
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-baseline gap-1.5">
                 <span className="font-mono-num text-4xl font-light tracking-tight leading-none text-white tabular-nums">
@@ -574,7 +592,7 @@ export default function App() {
           <span className="text-xs text-slate-100 font-semibold">{hud.lastImpactZone}</span>
           <span className="text-slate-500" aria-hidden="true">·</span>
           <span className="text-xs text-slate-200 font-mono-num">
-            {hud.lastImpactSpeedKmh} km/h
+            {fmtSpeed(hud.lastImpactSpeedKmh)} {unitLabel}
           </span>
           <span className="text-slate-500" aria-hidden="true">·</span>
           <span className="text-xs text-slate-300 font-mono-num">
@@ -624,7 +642,7 @@ export default function App() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className={`text-[10px] font-mono-num ${active ? 'text-slate-900' : 'text-slate-300'}`}>
-                      {Math.round(s.maxSpeed * 3.6)} km/h
+                      {fmtSpeed(s.maxSpeed * 3.6)} {unitLabel}
                     </span>
                     <span
                       className="w-3 h-3 rounded-full border border-white/30 shrink-0"
@@ -716,7 +734,7 @@ export default function App() {
                   <span className="text-slate-300 font-semibold">Decision Log</span>
                   {hud.fsdDiagnostics.decisionLogs.slice(0, 4).map((entry, idx) => (
                     <span key={`${entry.timeMs}-${idx}`} className="truncate">
-                      [{entry.speedKmh} km/h] {entry.intent}: {entry.reason}
+                      [{fmtSpeed(entry.speedKmh)} {unitLabel}] {entry.intent}: {entry.reason}
                     </span>
                   ))}
                 </div>
