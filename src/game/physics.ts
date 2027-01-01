@@ -8,6 +8,7 @@ import { Fsd5Controller } from './fsd5';
 import {
   buildNavRoutePoints,
   computeNavSnapshot,
+  MAP_DESTINATIONS,
   getNavDestinationById,
   type RouteWaypoint,
 } from './navigation';
