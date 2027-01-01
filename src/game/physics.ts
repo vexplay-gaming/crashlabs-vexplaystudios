@@ -8,7 +8,7 @@ import { Fsd5Controller } from './fsd5';
 import {
   buildNavRoutePoints,
   computeNavSnapshot,
-  MAP_DESTINATIONS,
+  NAV_DESTINATIONS,
   getNavDestinationById,
   type RouteWaypoint,
 } from './navigation';
@@ -4147,7 +4147,7 @@ export class CrashLabEngine {
   }
 
   private getNearbyRamp(): { name: string; kind: 'merge' | 'exit'; distM: number } | null {
-    const dests = MAP_DESTINATIONS[this.mapId];
+    const dests = NAV_DESTINATIONS[this.mapId];
     if (!dests) return null;
     const px = this.playerVehicle.x;
     const pz = this.playerVehicle.z;
