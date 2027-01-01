@@ -4188,10 +4188,11 @@ export class CrashLabEngine {
 
   private checkBlindSpot(side: 'left' | 'right'): boolean {
     const pv = this.playerVehicle;
+    if (!pv || !Array.isArray(this.trafficVehicles)) return false;
     const cos = Math.cos(pv.yaw);
     const sin = Math.sin(pv.yaw);
-    for (const tv of this.traffic) {
-      if (!tv.active) continue;
+    for (const tv of this.trafficVehicles) {
+      if (!tv) continue;
       const dx = tv.x - pv.x;
       const dz = tv.z - pv.z;
       const fwd = dx * sin + dz * cos;
