@@ -11,6 +11,7 @@ import {
 } from './fsd4/types';
 import { Fsd5Memory } from './fsd5/memory';
 import { FSD5_CANDIDATE_COUNT, FSD5_SAMPLES, Fsd5Planner } from './fsd5/planner';
+import { match2k19Situation } from '../vision/videoLearner';
 import type {
   ControlInput,
   FsdDiagnosticsSnapshot,
@@ -431,6 +432,26 @@ export class Fsd5Controller implements FsdDriver {
     if (this.perception.wrapDetectedThisStep) this.mem.wrapEventsDetected += 1;
     if (this.perception.stepDistanceM > 0 && this.perception.stepDistanceM < 15 && ego.speed > 4) {
       this.mem.rewardCleanDriving(this.perception.stepDistanceM, mapId, ego.surface);
+    }
+
+    // 1b. Match surrounding against learned 2k19 video events and adapt FSD 5.0 behavior
+    let leadDistM: number | null = null;
+    for (let i = 0; i < this.perception.trafficPool.length; i++) {
+      const a = this.perception.trafficPool[i];
+      if (!a.active) continue;
+      if (a.relForwardM > 2 && a.relForwardM < 70 && Math.abs(a.relLateralM) < 2.2) {
+        if (leadDistM === null || a.relForwardM < leadDistM) {
+          leadDistM = a.relForwardM;
+        }
+      }
+    }
+    const absCurv = Math.abs(ego.yawRate) / Math.max(3, ego.speed);
+    const match2k19 = match2k19Situation(leadDistM, absCurv);
+    if (match2k19) {
+      const blend = Math.min(0.08, dt * 0.6);
+      this.mem.memory.timeHeadwaySec += (match2k19.headwaySec - this.mem.memory.timeHeadwaySec) * blend;
+      this.mem.memory.comfortLatG += (match2k19.comfortLatG - this.mem.memory.comfortLatG) * blend;
+      this.mem.memory.lastLesson = match2k19.summary;
     }
 
     // 2. Quintic Spline + Multi-Agent + IDM Planning

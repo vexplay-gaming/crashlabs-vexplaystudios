@@ -2,6 +2,17 @@ import { LaneEstimate, ShadowPlanOutput, TrackedObject } from './types';
 
 export const VIDEO_LEARNER_STORAGE_KEY = 'crashlab_2k19_learned_v1';
 
+export type Situation2k19Kind = 'lead-close' | 'lead-follow' | 'curve' | 'free-cruise';
+
+export interface Learned2k19Event {
+  situation: Situation2k19Kind;
+  leadDistM: number | null;
+  absCurvature: number;
+  humanSpeedKmh: number;
+  humanSteerDeg: number | null;
+  headwaySec: number | null;
+}
+
 export interface Learned2k19Params {
   version: number;
   framesLearned: number;
@@ -20,6 +31,8 @@ export interface Learned2k19Params {
   avgSpeedErrorKmh: number;
   /** Running EMA of |humanSteerDeg - shadowSteerDeg| */
   avgSteerErrorDeg: number;
+  /** Representative surrounding+action snapshots learned from 2k19 */
+  events: Learned2k19Event[];
   lastLesson: string;
 }
 
@@ -35,6 +48,7 @@ export function defaultLearned2k19Params(): Learned2k19Params {
     steerBiasDeg: 0,
     avgSpeedErrorKmh: 0,
     avgSteerErrorDeg: 0,
+    events: [],
     lastLesson: 'Play a 2k19 video with telemetry to learn',
   };
 }
@@ -57,6 +71,7 @@ export function loadLearned2k19Params(): Learned2k19Params {
       steerBiasDeg: clamp(parsed.steerBiasDeg ?? def.steerBiasDeg, -3.0, 3.0),
       avgSpeedErrorKmh: Number.isFinite(parsed.avgSpeedErrorKmh) ? Math.max(0, parsed.avgSpeedErrorKmh!) : 0,
       avgSteerErrorDeg: Number.isFinite(parsed.avgSteerErrorDeg) ? Math.max(0, parsed.avgSteerErrorDeg!) : 0,
+      events: Array.isArray(parsed.events) ? parsed.events.slice(0, 12) : [],
       lastLesson: typeof parsed.lastLesson === 'string' ? parsed.lastLesson : def.lastLesson,
     };
   } catch {
@@ -168,6 +183,73 @@ export function learnFrom2k19Frame(
     }
   }
 
+  // 5. Record representative 2k19 situation snapshot every ~15 frames
+  const situation: Situation2k19Kind =
+    lead && lead.zM < 18
+      ? 'lead-close'
+      : lead
+        ? 'lead-follow'
+        : absCurv > 0.005
+          ? 'curve'
+          : 'free-cruise';
+  if (next.framesLearned % 15 === 1) {
+    const snap: Learned2k19Event = {
+      situation,
+      leadDistM: lead ? Math.round(lead.zM * 10) / 10 : null,
+      absCurvature: Math.round(absCurv * 10000) / 10000,
+      humanSpeedKmh: Math.round(humanSpeedKmh),
+      humanSteerDeg: humanSteeringDeg !== null ? Math.round(humanSteeringDeg * 10) / 10 : null,
+      headwaySec: lead && egoMs > 5 ? Math.round(clamp(lead.zM / egoMs, 0.8, 2.8) * 100) / 100 : null,
+    };
+    const filtered = prev.events.filter((e) => e.situation !== situation).slice(-8);
+    next.events = [...filtered, snap];
+  }
+
   next.lastLesson = `2k19 ${clipId}: ${next.headwaySec.toFixed(2)}s headway · ${next.steerGain.toFixed(2)}x steer`;
   return next;
+}
+
+export interface Situation2k19Match {
+  matched: boolean;
+  situation: Situation2k19Kind;
+  headwaySec: number;
+  comfortLatG: number;
+  paceGain: number;
+  summary: string;
+}
+
+/**
+ * Matches the current CrashLabs 3D surrounding against learned 2k19 events
+ * and returns the adapted driving parameters to apply.
+ */
+export function match2k19Situation(
+  leadDistM: number | null,
+  absCurvature: number
+): Situation2k19Match | null {
+  const learned = loadLearned2k19Params();
+  if (learned.framesLearned <= 0) return null;
+
+  const situation: Situation2k19Kind =
+    leadDistM !== null && leadDistM < 18
+      ? 'lead-close'
+      : leadDistM !== null && leadDistM < 65
+        ? 'lead-follow'
+        : absCurvature > 0.005
+          ? 'curve'
+          : 'free-cruise';
+
+  const match = learned.events.find((e) => e.situation === situation);
+  const headwaySec = match?.headwaySec ?? learned.headwaySec;
+  const summary = match
+    ? `2k19 ${situation}: ${headwaySec.toFixed(2)}s headway · ${match.humanSpeedKmh} km/h ref`
+    : `2k19 ${situation}: ${headwaySec.toFixed(2)}s headway · ${learned.comfortLatG.toFixed(2)}g`;
+
+  return {
+    matched: true,
+    situation,
+    headwaySec,
+    comfortLatG: learned.comfortLatG,
+    paceGain: learned.paceGain,
+    summary,
+  };
 }
