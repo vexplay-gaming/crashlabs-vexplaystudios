@@ -110,6 +110,8 @@ const INITIAL_HUD: HudSnapshot = {
     lastDangerSpeedKmh: 0,
     sessionCrashes: 0,
   },
+  fsdVersion: 'v3',
+  fsdDiagnostics: null,
 };
 
 const SURFACE_LABEL: Record<SurfaceType, string> = {
@@ -152,6 +154,7 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [dockOpen, setDockOpen] = useState(true);
   const [garageOpen, setGarageOpen] = useState(false);
+  const [fsdDiagOpen, setFsdDiagOpen] = useState(false);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -403,13 +406,32 @@ export default function App() {
             onClick={() => engineRef.current?.setFsdEnabled(!hud.fsd.enabled)}
             className={`hud-surface-subtle px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
               hud.fsd.enabled
-                ? 'text-emerald-300 border border-emerald-400/50 bg-emerald-500/15'
+                ? hud.fsdVersion === 'v4'
+                  ? 'text-sky-300 border border-sky-400/50 bg-sky-500/15'
+                  : 'text-emerald-300 border border-emerald-400/50 bg-emerald-500/15'
                 : 'text-slate-200 hover:text-white'
             }`}
-            title="Toggle learning Full Self-Driving (R / R3)"
+            title="Toggle Full Self-Driving (R / R3)"
           >
             <Navigation className="w-3.5 h-3.5" />
-            <span>FSD</span>
+            <span>{hud.fsdVersion === 'v4' ? 'FSD 4' : 'FSD 3'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => engineRef.current?.setFsdVersion(hud.fsdVersion === 'v3' ? 'v4' : 'v3')}
+            className={`hud-surface-subtle px-2 py-1 rounded-md text-[10px] font-mono-num font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+              hud.fsdVersion === 'v4'
+                ? 'text-sky-300 border border-sky-400/40'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title={
+              hud.fsdVersion === 'v4'
+                ? 'Active: FSD 4.0 — EXPERIMENTAL (click for FSD 3.0 — STABLE)'
+                : 'Active: FSD 3.0 — STABLE (click for FSD 4.0 — EXPERIMENTAL)'
+            }
+          >
+            {hud.fsdVersion === 'v4' ? '4.0 EXP' : '3.0'}
           </button>
 
           <button
@@ -521,8 +543,61 @@ export default function App() {
 
       {/* Collapsible Bottom Control Dock (replaced directly by FSD Autopilot UI while FSD is active) */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[97vw]">
+        {hud.fsd.enabled && hud.fsdVersion === 'v4' && fsdDiagOpen && hud.fsdDiagnostics && (
+          <div className="hud-surface rounded-xl px-3.5 py-2.5 w-full max-w-[660px] border border-sky-400/35 text-[10px] font-mono-num text-slate-200 flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-1.5">
+              <span className="font-semibold text-sky-300 tracking-wide uppercase">
+                FSD 4.0 Experimental · Rule-Based Adaptation
+              </span>
+              <span className="text-slate-400">
+                {hud.fsdDiagnostics.avgUpdateMs.toFixed(2)}ms avg · {hud.fsdDiagnostics.peakUpdateMs.toFixed(2)}ms peak
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1 text-slate-300">
+              <span>Zone: <strong className="text-white">{hud.fsdDiagnostics.roadZone}</strong></span>
+              <span>Tracked: <strong className="text-white">{hud.fsdDiagnostics.trackedTraffic} cars / {hud.fsdDiagnostics.nearbyObstacles} obs</strong></span>
+              <span>Min TTC: <strong className="text-white">{hud.fsdDiagnostics.minTtcSec !== null ? `${hud.fsdDiagnostics.minTtcSec.toFixed(2)}s` : '—'}</strong></span>
+              <span>Overtake: <strong className="text-white">{hud.fsdDiagnostics.overtakeState}</strong></span>
+              <span>Ramp: <strong className="text-white">{hud.fsdDiagnostics.activeRampId ?? 'none'}</strong></span>
+              <span>Hazards: <strong className="text-white">{hud.fsdDiagnostics.hazardMemoryCount} cells</strong></span>
+              <span>Wraps: <strong className="text-white">{hud.fsdDiagnostics.wrapEventsDetected}</strong></span>
+              <span>Rev Guard: <strong className={hud.fsdDiagnostics.reverseGuardActive ? 'text-amber-300' : 'text-slate-400'}>{hud.fsdDiagnostics.reverseGuardActive ? 'ON' : 'off'}</strong></span>
+            </div>
+            <div className="text-slate-300 border-t border-white/10 pt-1">
+              <span className="text-slate-400">Decision:</span>{' '}
+              <span className="text-white">{hud.fsdDiagnostics.decisionReason}</span>
+              <span className="text-slate-400"> ({hud.fsdDiagnostics.decisionConfidencePct}%)</span>
+            </div>
+            {(hud.fsdDiagnostics.decisionLogs.length > 0 || hud.fsdDiagnostics.riskLogs.length > 0) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-white/10 pt-1.5 text-[9px] text-slate-400">
+                <div className="flex flex-col gap-0.5 max-h-[72px] overflow-y-auto">
+                  <span className="text-slate-300 font-semibold">Decision Log</span>
+                  {hud.fsdDiagnostics.decisionLogs.slice(0, 4).map((entry, idx) => (
+                    <span key={`${entry.timeMs}-${idx}`} className="truncate">
+                      [{entry.speedKmh} km/h] {entry.intent}: {entry.reason}
+                    </span>
+                  ))}
+                </div>
+                <div className="flex flex-col gap-0.5 max-h-[72px] overflow-y-auto">
+                  <span className="text-slate-300 font-semibold">Risk Log</span>
+                  {hud.fsdDiagnostics.riskLogs.length === 0 ? (
+                    <span>No recent collision risks</span>
+                  ) : (
+                    hud.fsdDiagnostics.riskLogs.slice(0, 4).map((entry, idx) => (
+                      <span key={`${entry.timeMs}-${idx}`} className="truncate">
+                        {entry.source} · TTC {entry.ttcSec.toFixed(1)}s · {entry.clearanceM.toFixed(1)}m
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {hud.fsd.enabled ? (
-          <div className="hud-surface rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-center gap-3 border border-emerald-400/35 shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
+          <div className={`hud-surface rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-center gap-3 shadow-[0_10px_30px_rgba(0,0,0,0.45)] border ${
+            hud.fsdVersion === 'v4' ? 'border-sky-400/40' : 'border-emerald-400/35'
+          }`}>
             {/* Left Turn Signal / Lane Change Left (LB / Q) */}
             <button
               type="button"
@@ -655,13 +730,53 @@ export default function App() {
               <ChevronRight className="w-4 h-4" />
             </button>
 
-            {/* Reset Memory & Disengage FSD */}
+            {/* Version selector, Reset Memory & Disengage FSD */}
             <div className="flex items-center gap-1.5">
+              <div className="flex items-center rounded-md bg-white/5 border border-white/10 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.setFsdVersion('v3')}
+                  className={`px-1.5 py-1 rounded text-[10px] font-mono-num font-semibold cursor-pointer ${
+                    hud.fsdVersion === 'v3'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                  title="FSD 3.0 — STABLE"
+                >
+                  3.0
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.setFsdVersion('v4')}
+                  className={`px-1.5 py-1 rounded text-[10px] font-mono-num font-semibold cursor-pointer ${
+                    hud.fsdVersion === 'v4'
+                      ? 'bg-sky-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                  title="FSD 4.0 — EXPERIMENTAL"
+                >
+                  4.0
+                </button>
+              </div>
+              {hud.fsdVersion === 'v4' && (
+                <button
+                  type="button"
+                  onClick={() => setFsdDiagOpen((v) => !v)}
+                  className={`px-2 py-1.5 rounded-md text-[10px] font-mono-num font-semibold cursor-pointer shrink-0 border ${
+                    fsdDiagOpen
+                      ? 'bg-sky-500/25 border-sky-400/60 text-sky-200'
+                      : 'bg-white/10 border-white/10 text-slate-300 hover:text-white'
+                  }`}
+                  title="Toggle FSD 4.0 diagnostics panel"
+                >
+                  Diag
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => engineRef.current?.resetFsdMemory()}
                 className="p-1.5 rounded-md bg-white/10 text-slate-300 hover:bg-white/20 hover:text-amber-300 cursor-pointer shrink-0"
-                title="Reset learned FSD memory"
+                title={`Reset learned ${hud.fsdVersion === 'v4' ? 'FSD 4.0' : 'FSD 3.0'} memory`}
                 aria-label="Reset learned FSD memory"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -669,7 +784,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => engineRef.current?.setFsdEnabled(false)}
-                className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                className={`px-2.5 py-1.5 rounded-lg text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 ${
+                  hud.fsdVersion === 'v4'
+                    ? 'bg-sky-400 hover:bg-sky-300'
+                    : 'bg-emerald-500 hover:bg-emerald-400'
+                }`}
                 title="Disengage FSD (R / R3)"
               >
                 Exit FSD

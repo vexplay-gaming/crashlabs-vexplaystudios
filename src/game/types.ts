@@ -407,7 +407,44 @@ export interface SurfaceInfo {
 }
 
 export type FsdIntent = 'off' | 'cruising' | 'lane-change' | 'braking' | 'evading' | 'reversing' | 'stopped';
+export type FsdVersion = 'v3' | 'v4';
 export type TurnSignal = 'off' | 'left' | 'right';
+
+export interface FsdDecisionLogEntry {
+  timeMs: number;
+  intent: FsdIntent;
+  reason: string;
+  speedKmh: number;
+}
+
+export interface FsdRiskLogEntry {
+  timeMs: number;
+  source: string;
+  ttcSec: number;
+  clearanceM: number;
+}
+
+export interface FsdDiagnosticsSnapshot {
+  avgUpdateMs: number;
+  peakUpdateMs: number;
+  lastUpdateMs: number;
+  trackedTraffic: number;
+  nearbyObstacles: number;
+  roadZone: string;
+  activeRampId: string | null;
+  laneTargetX: number;
+  overtakeState: string;
+  minTtcSec: number | null;
+  threatCount: number;
+  threatSource: string;
+  decisionReason: string;
+  decisionConfidencePct: number;
+  reverseGuardActive: boolean;
+  wrapEventsDetected: number;
+  hazardMemoryCount: number;
+  decisionLogs: FsdDecisionLogEntry[];
+  riskLogs: FsdRiskLogEntry[];
+}
 
 export interface FsdHudState {
   enabled: boolean;
@@ -476,6 +513,8 @@ export interface HudSnapshot {
   gamepadName: string;
   lowPowerMode: boolean;
   fsd: FsdHudState;
+  fsdVersion: FsdVersion;
+  fsdDiagnostics: FsdDiagnosticsSnapshot | null;
 }
 
 export interface ControlInput {

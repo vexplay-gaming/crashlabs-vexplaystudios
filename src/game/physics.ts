@@ -2,12 +2,15 @@ import * as THREE from 'three';
 import { CrashAudioEngine } from './audio';
 import { CarVisual, createCarVisual } from './carMesh';
 import { FsdController, FsdDynamicProp, FsdVehicleSnapshot } from './fsd';
+import { Fsd4Controller } from './fsd4';
+import type { Fsd4ExtendedContext, FsdDriver } from './fsd4/types';
 import { createSkySystem, SkySystem } from './sky';
 import { createProceduralTextures, ProceduralTextures } from './textures';
 import {
   CameraMode,
   ControlInput,
   DamageZones,
+  FsdVersion,
   HudSnapshot,
   MapId,
   StaticBoxCollider,
@@ -209,8 +212,31 @@ export class CrashLabEngine {
   private world: WorldData;
   private vfx: CrashVfxSystem;
   private audio: CrashAudioEngine;
-  private fsd!: FsdController;
+  private fsdV3!: FsdController;
+  private fsdV4!: Fsd4Controller;
+  private fsd!: FsdDriver;
+  private fsdVersion: FsdVersion = 'v3';
+  private _wasManualOverride = false;
   private _lastFsdControl: ControlInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+  private _fsd4ExtCtx: Fsd4ExtendedContext = {
+    manualGearbox: false,
+    gearIdx: 0,
+    longG: 0,
+    latG: 0,
+    steerAngle: 0,
+    grounded: true,
+    tcEnabled: true,
+    absEnabled: true,
+    wheelDamageFL: 0,
+    wheelDamageFR: 0,
+    wheelDamageRL: 0,
+    wheelDamageRR: 0,
+    damageLeft: 0,
+    damageRight: 0,
+    damageFront: 0,
+    damageRear: 0,
+    wheelDetachedCount: 0,
+  };
   private _fsdPlayerSnap: FsdVehicleSnapshot = {
     id: 'player', x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, yawRate: 0,
     width: 2, length: 4.5, maxSpeed: 60, cgHeight: 0.5, surface: 'tarmac',
@@ -399,8 +425,11 @@ export class CrashLabEngine {
     this.scene.add(this.vfx.group);
 
     this.audio = new CrashAudioEngine();
-    this.fsd = new FsdController();
-    this.scene.add(this.fsd.pathGroup);
+    this.fsdV3 = new FsdController();
+    this.fsdV4 = new Fsd4Controller();
+    this.fsd = this.fsdV3;
+    this.scene.add(this.fsdV3.pathGroup);
+    this.scene.add(this.fsdV4.pathGroup);
 
     this.spawnVehicles();
     this.spawnProps();
@@ -945,6 +974,28 @@ export class CrashLabEngine {
 
   public resetFsdSpeedOffset() {
     this.fsd.resetSpeedOffset();
+    this.pushHud();
+  }
+
+  public setFsdVersion(version: FsdVersion) {
+    if (this.fsdVersion === version) return;
+    const wasEnabled = this.fsd.isEnabled();
+    // Disable outgoing controller and hide its path line without resetting the car or world
+    this.fsd.setEnabled(false);
+    this.fsd.pathGroup.visible = false;
+    this.fsd.requestLaneChange(null, this.mapId, this.playerVehicle.x);
+
+    this.fsdVersion = version;
+    this.fsd = version === 'v4' ? this.fsdV4 : this.fsdV3;
+    this.fsd.resetRuntimeState();
+    this.fsd.pathGroup.visible = wasEnabled;
+    if (wasEnabled) {
+      this.fsd.setEnabled(true);
+      if (this.turnSignal !== 'off') {
+        this.fsd.requestLaneChange(this.turnSignal, this.mapId, this.playerVehicle.x);
+      }
+    }
+    this._wasManualOverride = false;
     this.pushHud();
   }
 
@@ -1806,8 +1857,34 @@ export class CrashLabEngine {
       gpActive;
 
     if (this.fsd.isEnabled() && !manualOverride) {
+      this._wasManualOverride = false;
       if (fsdStepDt > 0) {
         this.syncFsdSnapshots(v);
+        if (this.fsdVersion === 'v4') {
+          const ext = this._fsd4ExtCtx;
+          ext.manualGearbox = this.manualGearbox;
+          ext.gearIdx = v.gearIdx;
+          ext.longG = v.longG;
+          ext.latG = v.latG;
+          ext.steerAngle = v.steerAngle;
+          ext.grounded = v.grounded;
+          ext.tcEnabled = this.tcEnabled;
+          ext.absEnabled = this.absEnabled;
+          ext.wheelDamageFL = v.damage.wheels[0];
+          ext.wheelDamageFR = v.damage.wheels[1];
+          ext.wheelDamageRL = v.damage.wheels[2];
+          ext.wheelDamageRR = v.damage.wheels[3];
+          ext.damageLeft = v.damage.left;
+          ext.damageRight = v.damage.right;
+          ext.damageFront = v.damage.front;
+          ext.damageRear = v.damage.rear;
+          ext.wheelDetachedCount =
+            (v.visual.wheelDetached[0] ? 1 : 0) +
+            (v.visual.wheelDetached[1] ? 1 : 0) +
+            (v.visual.wheelDetached[2] ? 1 : 0) +
+            (v.visual.wheelDetached[3] ? 1 : 0);
+          this.fsdV4.setExtendedContext(ext);
+        }
         this._lastFsdControl = this.fsd.computeControl(
           fsdStepDt,
           this.mapId,
@@ -1818,6 +1895,13 @@ export class CrashLabEngine {
         );
       }
       return this._lastFsdControl;
+    }
+
+    if (manualOverride && this.fsd.isEnabled() && !this._wasManualOverride) {
+      this._wasManualOverride = true;
+      if (this.fsdVersion === 'v4') {
+        this.fsdV4.notifyManualOverride();
+      }
     }
 
     return {
@@ -2604,6 +2688,7 @@ export class CrashLabEngine {
       for (const tv of this.trafficVehicles) {
         tv.z += wrapDelta;
       }
+      this.fsdV4.notifyMotorwayWrap(wrapDelta);
     }
 
     // Recycle distant, flipped, or stalled AI traffic smoothly ahead/flanking the player so action never dies!
@@ -3876,6 +3961,8 @@ export class CrashLabEngine {
       gamepadName: this.gamepadName,
       lowPowerMode: this.lowPowerMode,
       fsd: this.fsd.getHudState(this.mapId, v.x),
+      fsdVersion: this.fsdVersion,
+      fsdDiagnostics: this.fsdVersion === 'v4' ? this.fsdV4.getDiagnosticsSnapshot() : null,
     });
   }
 
@@ -3898,7 +3985,8 @@ export class CrashLabEngine {
 
     for (const v of this.vehicles) v.visual.dispose();
     this.propDisposables.forEach((d) => d.dispose());
-    this.fsd.dispose();
+    this.fsdV3.dispose();
+    this.fsdV4.dispose();
     this.vfx.dispose();
     this.world.dispose();
     this.sky.dispose();
