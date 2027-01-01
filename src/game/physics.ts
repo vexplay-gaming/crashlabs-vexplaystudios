@@ -450,7 +450,7 @@ export class CrashLabEngine {
     this.fsdV3 = new FsdController();
     this.fsdV4 = new Fsd4Controller();
     this.fsdV5 = new Fsd5Controller();
-    this.fsd = this.fsdV3;
+    this.fsd = this.fsdV5;
     this.scene.add(this.fsdV3.pathGroup);
     this.scene.add(this.fsdV4.pathGroup);
     this.scene.add(this.fsdV5.pathGroup);
