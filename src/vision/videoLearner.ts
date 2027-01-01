@@ -48,8 +48,49 @@ export function defaultLearned2k19Params(): Learned2k19Params {
     steerBiasDeg: 0,
     avgSpeedErrorKmh: 0,
     avgSteerErrorDeg: 0,
-    events: [],
-    lastLesson: 'Play a 2k19 video with telemetry to learn',
+    events: [
+      {
+        situation: 'free-cruise',
+        leadDistM: null,
+        absCurvature: 0.001,
+        humanSpeedKmh: 105,
+        humanSteerDeg: 0,
+        headwaySec: 1.5,
+      },
+      {
+        situation: 'lead-follow',
+        leadDistM: 32,
+        absCurvature: 0.0015,
+        humanSpeedKmh: 92,
+        humanSteerDeg: 0.2,
+        headwaySec: 1.45,
+      },
+      {
+        situation: 'lead-close',
+        leadDistM: 14,
+        absCurvature: 0.002,
+        humanSpeedKmh: 58,
+        humanSteerDeg: -0.3,
+        headwaySec: 1.25,
+      },
+      {
+        situation: 'curve',
+        leadDistM: null,
+        absCurvature: 0.0085,
+        humanSpeedKmh: 78,
+        humanSteerDeg: 3.4,
+        headwaySec: 1.55,
+      },
+      {
+        situation: 'merge-exit',
+        leadDistM: 26,
+        absCurvature: 0.004,
+        humanSpeedKmh: 72,
+        humanSteerDeg: 2.8,
+        headwaySec: 1.35,
+      },
+    ],
+    lastLesson: 'Seeded with 2k19 normal-driving & scenario priors',
   };
 }
 
