@@ -117,7 +117,7 @@ export function getCurrentRoadInfo(
   x: number,
   z: number
 ): { roadName: string; zoneDetail: string } {
-  if (mapId === 'motorway') {
+  if ((mapId === 'motorway' || mapId === 'gauntlet')) {
     const ax = Math.abs(x);
     // Check curved exit/merge ramps first
     for (let i = 0; i < MOTORWAY_RAMPS.length; i++) {
@@ -249,7 +249,7 @@ export function buildNavRoutePoints(
   out.length = 0;
   out.push({ x: px, z: pz });
 
-  if (mapId === 'motorway') {
+  if ((mapId === 'motorway' || mapId === 'gauntlet')) {
     const pOnEast = px > 23.5;
     const pOnWest = px < -23.5;
     const dOnEast = dest.x > 23.5;
@@ -407,7 +407,7 @@ export function computeNavSnapshot(
 
   if (arrived) {
     instruction = `Arrived at ${dest.name}`;
-  } else if (mapId === 'motorway') {
+  } else if ((mapId === 'motorway' || mapId === 'gauntlet')) {
     const pMainNorth = px >= 0 && px <= 23.5;
     const pMainSouth = px < 0 && px >= -23.5;
     const pOnEast = px > 23.5;
@@ -447,7 +447,7 @@ export function computeNavSnapshot(
     else instruction = `U-turn toward ${dest.name}`;
   }
 
-  const etaSpeed = Math.max(12, speedMs > 4 ? speedMs * 0.85 : mapId === 'motorway' ? 28 : 16);
+  const etaSpeed = Math.max(12, speedMs > 4 ? speedMs * 0.85 : (mapId === 'motorway' || mapId === 'gauntlet') ? 28 : 16);
   const etaSec = arrived ? 0 : Math.max(1, Math.round(distM / etaSpeed));
 
   return {

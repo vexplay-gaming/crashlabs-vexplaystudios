@@ -225,7 +225,7 @@ export class CrashLabEngine {
   private fsdV4!: Fsd4Controller;
   private fsdV5!: Fsd5Controller;
   private fsd!: FsdDriver;
-  private fsdVersion: FsdVersion = 'v3';
+  private fsdVersion: FsdVersion = 'v5';
   private navDestId: string | null = null;
   private navGroup = new THREE.Group();
   private navLine!: THREE.Line;
