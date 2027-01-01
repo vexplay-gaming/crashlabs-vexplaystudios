@@ -65,6 +65,7 @@ const INITIAL_HUD: HudSnapshot = {
   flipped: false,
   hazardsOn: false,
   turnSignal: 'off',
+  nearbyRamp: null,
   turnBlinkOn: false,
   lastImpactG: 0,
   lastImpactSpeedKmh: 0,
@@ -866,6 +867,11 @@ export default function App() {
                 </span>
                 <span className="text-slate-500">·</span>
                 <span className="text-slate-200">{hud.fsd.confidencePct}%</span>
+                {hud.nearbyRamp && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[9px] font-bold uppercase tracking-wider">
+                    {hud.nearbyRamp.kind}: {hud.nearbyRamp.name} · {hud.nearbyRamp.distM}m
+                  </span>
+                )}
                 {(hud.fsdVersion === 'v4' || hud.fsdVersion === 'v5') && hud.fsdDiagnostics && hud.fsdDiagnostics.signalState !== 'none' && (
                   <span
                     className={`ml-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider flex items-center gap-1 border ${

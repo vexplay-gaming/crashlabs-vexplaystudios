@@ -1842,7 +1842,8 @@ export class CrashLabEngine {
     this.scrapeIntensity = Math.max(0, this.scrapeIntensity - rawDt * 4.5);
 
     // Auto-cancel turn indicator once FSD completes the requested lane change
-    if (this.fsd.consumeLaneChangeCompleted() && this.turnSignal !== 'off') {
+    // Keep it ON when near a merge or exit ramp so the driver can signal through the ramp
+    if (this.fsd.consumeLaneChangeCompleted() && this.turnSignal !== 'off' && !this.getNearbyRamp()) {
       this.turnSignal = 'off';
       this.signalBlinkOn = false;
       this.playerVehicle.visual.setTurnSignals(false, false);
@@ -4108,6 +4109,26 @@ export class CrashLabEngine {
     this.camera.lookAt(this.camLook);
   }
 
+  private getNearbyRamp(): { name: string; kind: 'merge' | 'exit'; distM: number } | null {
+    const dests = MAP_DESTINATIONS[this.mapId];
+    if (!dests) return null;
+    const px = this.playerVehicle.x;
+    const pz = this.playerVehicle.z;
+    let best: { name: string; kind: 'merge' | 'exit'; distM: number } | null = null;
+    for (const d of dests) {
+      if (d.category !== 'ramp') continue;
+      const dist = Math.hypot(d.x - px, d.z - pz);
+      if (dist <= 65 && (!best || dist < best.distM)) {
+        best = {
+          name: d.shortName,
+          kind: d.id.includes('exit') ? 'exit' : 'merge',
+          distM: Math.round(dist),
+        };
+      }
+    }
+    return best;
+  }
+
   private pushHud() {
     const v = this.playerVehicle;
     const speedKmh = Math.round(Math.hypot(v.vx, v.vz) * 3.6);
@@ -4135,6 +4156,7 @@ export class CrashLabEngine {
       flipped: v.flipped,
       hazardsOn: this.hazardsOn,
       turnSignal: this.turnSignal,
+      nearbyRamp: this.getNearbyRamp(),
       turnBlinkOn: this.signalBlinkOn,
       lastImpactG: this.lastImpactG,
       lastImpactSpeedKmh: this.lastImpactSpeedKmh,
