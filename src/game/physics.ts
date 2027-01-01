@@ -594,7 +594,7 @@ export class CrashLabEngine {
     this.vehicles = [];
     this.trafficVehicles = [];
 
-    const isMw = (this.(mapId === 'motorway' || mapId === 'gauntlet') || this.mapId === 'gauntlet');
+    const isMw = (this.mapId === 'motorway' || this.mapId === 'gauntlet');
     const pSpec = VEHICLE_SPECS[this.currentVehicleType];
     this.playerVehicle = this.createVehicleBody(
       'player',
@@ -618,7 +618,7 @@ export class CrashLabEngine {
     this.trafficVehicles = [];
     this.vehicles = [this.playerVehicle];
 
-    const isMw = (this.(mapId === 'motorway' || mapId === 'gauntlet') || this.mapId === 'gauntlet');
+    const isMw = (this.mapId === 'motorway' || this.mapId === 'gauntlet');
     type SpawnCfg = {
       id: string;
       type: VehicleType;
@@ -772,7 +772,7 @@ export class CrashLabEngine {
   private applyTimeOfDay(tod: TimeOfDay) {
     this.timeOfDay = tod;
     const isGrid = this.mapId === 'grid';
-    const isMw = (this.(mapId === 'motorway' || mapId === 'gauntlet') || this.mapId === 'gauntlet');
+    const isMw = (this.mapId === 'motorway' || this.mapId === 'gauntlet');
     this.sky.setTimeOfDay(tod, isGrid);
     if (tod === 'day') {
       this.scene.background = new THREE.Color(isGrid ? 0x6f8296 : isMw ? 0x8db9e0 : 0x9abed8);
@@ -1628,7 +1628,7 @@ export class CrashLabEngine {
         // Subtle tarmac grain at high speed
         weak += spdNorm * spdNorm * 0.085;
         // Rhythmic expansion-joint ticks on the Motorway deck (~every 28m)
-        if ((this.(mapId === 'motorway' || mapId === 'gauntlet') || this.mapId === 'gauntlet') && speed > 9) {
+        if ((this.mapId === 'motorway' || this.mapId === 'gauntlet') && speed > 9) {
           const jIdx = Math.floor(p.z / 28);
           if (jIdx !== this.hapticLastJointIdx) {
             this.hapticLastJointIdx = jIdx;
@@ -2188,12 +2188,12 @@ export class CrashLabEngine {
       return this.getMayhemAiControl(v);
     }
 
-    if ((this.(mapId === 'motorway' || mapId === 'gauntlet') || this.mapId === 'gauntlet') && this.trafficMode === 'traffic' && !v.engineStalled) {
+    if ((this.mapId === 'motorway' || this.mapId === 'gauntlet') && this.trafficMode === 'traffic' && !v.engineStalled) {
       return this.getNormalMotorwayControl(v);
     }
 
     // Circuit waypoints
-    const pts: Array<[number, number]> = (this.(mapId === 'motorway' || mapId === 'gauntlet') || this.mapId === 'gauntlet')
+    const pts: Array<[number, number]> = (this.mapId === 'motorway' || this.mapId === 'gauntlet')
       ? [[8.4, -260], [-8.4, -260], [-8.4, 260], [8.4, 260]]
       : [[-32, -55], [32, -55], [40, 26], [-32, 26]];
     const [tx, tz] = pts[v.trafficWaypoint % pts.length];
@@ -2577,7 +2577,7 @@ export class CrashLabEngine {
     const dzP = p.z - v.z; // positive => player is south/behind v when heading north (-Z)
     const distP = Math.hypot(dxP, dzP);
     const speed = Math.hypot(v.vx, v.vz);
-    const isMw = (this.(mapId === 'motorway' || mapId === 'gauntlet') || this.mapId === 'gauntlet');
+    const isMw = (this.mapId === 'motorway' || this.mapId === 'gauntlet');
 
     const nowMs = performance.now();
     const pSpeed = Math.hypot(p.vx, p.vz);
