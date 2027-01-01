@@ -193,6 +193,9 @@ export default function App() {
   const engineRef = useRef<CrashLabEngine | null>(null);
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [speedUnit, setSpeedUnit] = useState<'mph' | 'kph'>('mph');
+  const fmtSpeed = (kmh: number) => (speedUnit === 'mph' ? Math.round(kmh * 0.621371) : Math.round(kmh));
+  const unitLabel = speedUnit === 'mph' ? 'MPH' : 'km/h';
   const [muted, setMuted] = useState(false);
   const [dockOpen, setDockOpen] = useState(true);
   const [garageOpen, setGarageOpen] = useState(false);
@@ -344,18 +347,39 @@ export default function App() {
             </div>
           </div>
 
-          {/* Speed / Gear / RPM / Surface */}
-          <div className="hud-surface rounded-lg px-4 py-2 min-w-[156px] flex flex-col justify-between">
-            <div className="flex items-baseline justify-between gap-4">
-              <div className="flex items-baseline gap-1">
-                <span className="font-mono-num text-3xl font-semibold leading-none text-white">
-                  {hud.speedKmh}
+          {/* Tesla-style Dashboard: Speed / PRND / Unit Toggle */}
+          <div className="hud-surface rounded-xl px-4 py-2.5 min-w-[176px] flex flex-col justify-between border border-white/15 bg-slate-950/85 shadow-lg">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-mono-num text-4xl font-light tracking-tight leading-none text-white tabular-nums">
+                  {fmtSpeed(hud.speedKmh)}
                 </span>
-                <span className="text-[11px] text-slate-400">km/h</span>
+                <button
+                  type="button"
+                  onClick={() => setSpeedUnit((u) => (u === 'mph' ? 'kph' : 'mph'))}
+                  className="text-[10px] font-semibold tracking-wider px-1.5 py-0.5 rounded bg-white/10 hover:bg-sky-500/25 text-slate-300 hover:text-sky-200 border border-white/10 transition cursor-pointer"
+                  title="Switch between MPH and km/h"
+                >
+                  {unitLabel}
+                </button>
               </div>
-              <span className="font-display text-2xl font-bold leading-none text-amber-400">
-                {hud.gear}
-              </span>
+              <div className="flex items-center gap-1 text-[11px] font-semibold tracking-wider">
+                {(['P', 'R', 'N', 'D'] as const).map((g) => {
+                  const active =
+                    (g === 'R' && hud.gear === 'R') ||
+                    (g === 'N' && hud.gear === 'N') ||
+                    (g === 'P' && hud.gear === 'P') ||
+                    (g === 'D' && !['P', 'R', 'N'].includes(String(hud.gear)));
+                  return (
+                    <span
+                      key={g}
+                      className={active ? 'text-sky-300 font-bold' : 'text-slate-600'}
+                    >
+                      {g}
+                    </span>
+                  );
+                })}
+              </div>
             </div>
             <div className="mt-1.5 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
               <div
@@ -799,13 +823,13 @@ export default function App() {
               </span>
             </div>
 
-            {/* Set Speed with - / + Offset Controls */}
-            <div className="flex items-center gap-1.5 bg-white/5 px-1.5 py-1 rounded-lg border border-white/10">
+            {/* Tesla FSD Set Speed & Live Speed Pill */}
+            <div className="flex items-center gap-1.5 bg-slate-950/80 px-2 py-1 rounded-xl border border-sky-400/25">
               <button
                 type="button"
                 onClick={() => engineRef.current?.adjustFsdSpeedOffset(-5)}
                 className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-slate-100 cursor-pointer shrink-0"
-                title="Decrease set speed by 5 km/h (- / D-Pad Down)"
+                title={`Decrease set speed (- / D-Pad Down)`}
                 aria-label="Decrease set speed"
               >
                 <Minus className="w-3.5 h-3.5" />
@@ -813,12 +837,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => engineRef.current?.resetFsdSpeedOffset()}
-                className="px-2 flex flex-col items-center cursor-pointer min-w-[68px]"
+                className="px-2 flex flex-col items-center cursor-pointer min-w-[78px]"
                 title="Click to reset speed back to the posted speed limit"
               >
-                <span className="font-mono-num text-sm font-bold leading-none text-white">
-                  {hud.fsd.setSpeedKmh}
-                  <span className="text-[10px] font-normal text-slate-400 ml-0.5">km/h</span>
+                <span className="font-mono-num text-sm font-semibold leading-none text-white tabular-nums">
+                  {fmtSpeed(hud.speedKmh)}
+                  <span className="text-[10px] font-normal text-slate-400 mx-0.5">/</span>
+                  <span className="text-sky-300">MAX {fmtSpeed(hud.fsd.setSpeedKmh)}</span>
+                  <span className="text-[9px] font-normal text-slate-400 ml-1">{unitLabel}</span>
                 </span>
                 <span
                   className={`font-mono-num text-[10px] leading-tight mt-0.5 ${
@@ -831,7 +857,7 @@ export default function App() {
                 >
                   {hud.fsd.speedOffsetKmh === 0
                     ? 'LIMIT'
-                    : `${hud.fsd.speedOffsetKmh > 0 ? '+' : ''}${hud.fsd.speedOffsetKmh} km/h`}
+                    : `${hud.fsd.speedOffsetKmh > 0 ? '+' : ''}${fmtSpeed(hud.fsd.speedOffsetKmh)} ${unitLabel}`}
                 </span>
               </button>
               <button
