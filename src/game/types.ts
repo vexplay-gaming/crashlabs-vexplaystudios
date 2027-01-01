@@ -552,6 +552,7 @@ export interface HudSnapshot {
   hazardsOn: boolean;
   turnSignal: TurnSignal;
   nearbyRamp: { name: string; kind: 'merge' | 'exit'; distM: number } | null;
+  copilotAssist: boolean;
   turnBlinkOn: boolean;
   lastImpactG: number;
   lastImpactSpeedKmh: number;

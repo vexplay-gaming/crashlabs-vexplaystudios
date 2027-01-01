@@ -1029,6 +1029,13 @@ export class CrashLabEngine {
     this.pushHud();
   }
 
+  public copilotAssist = true;
+
+  public toggleCopilotAssist() {
+    this.copilotAssist = !this.copilotAssist;
+    this.pushHud();
+  }
+
   public toggleTurnSignal(dir: 'left' | 'right') {
     this.setTurnSignal(this.turnSignal === dir ? 'off' : dir);
   }
@@ -2083,6 +2090,35 @@ export class CrashLabEngine {
       this._wasManualOverride = true;
       if (this.fsdVersion === 'v5') this.fsdV5.notifyManualOverride();
       else if (this.fsdVersion === 'v4') this.fsdV4.notifyManualOverride();
+    }
+
+    const manualSteer = clamp(kbSteer + this.input.steer + gpSteer, -1, 1);
+    const manualThrottle = clamp(Math.max(kbThrottle, this.input.throttle, gpThrottle), 0, 1);
+    const manualBrake = clamp(Math.max(kbBrake, this.input.brake, gpBrake), 0, 1);
+    const manualHandbrake = kbHandbrake || this.input.handbrake || gpHandbrake;
+
+    if (this.copilotAssist && fsdStepDt > 0 && v.speed > 2.5 && !manualHandbrake) {
+      this.syncFsdSnapshots(v);
+      const assist = this.fsd.computeControl(
+        fsdStepDt,
+        this.mapId,
+        this._fsdPlayerSnap,
+        this._fsdTrafficSnaps,
+        this.world.colliders,
+        this._fsdPropSnaps
+      );
+      const steerBlend = Math.abs(manualSteer) > 0.05 ? 0.22 : 0.35;
+      const collabSteer = clamp(manualSteer * (1 - steerBlend) + assist.steer * steerBlend, -1, 1);
+      const collabBrake =
+        assist.brake > 0.45 && manualThrottle < 0.2
+          ? Math.max(manualBrake, assist.brake * 0.65)
+          : manualBrake;
+      return {
+        throttle: manualThrottle,
+        brake: collabBrake,
+        steer: collabSteer,
+        handbrake: manualHandbrake,
+      };
     }
 
     return {
@@ -4157,6 +4193,7 @@ export class CrashLabEngine {
       hazardsOn: this.hazardsOn,
       turnSignal: this.turnSignal,
       nearbyRamp: this.getNearbyRamp(),
+      copilotAssist: this.copilotAssist,
       turnBlinkOn: this.signalBlinkOn,
       lastImpactG: this.lastImpactG,
       lastImpactSpeedKmh: this.lastImpactSpeedKmh,

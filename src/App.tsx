@@ -66,6 +66,7 @@ const INITIAL_HUD: HudSnapshot = {
   hazardsOn: false,
   turnSignal: 'off',
   nearbyRamp: null,
+  copilotAssist: true,
   turnBlinkOn: false,
   lastImpactG: 0,
   lastImpactSpeedKmh: 0,
@@ -872,6 +873,18 @@ export default function App() {
                     {hud.nearbyRamp.kind}: {hud.nearbyRamp.name} · {hud.nearbyRamp.distM}m
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.toggleCopilotAssist()}
+                  className={`ml-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider border transition ${
+                    hud.copilotAssist
+                      ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40'
+                      : 'bg-white/5 text-slate-400 border-white/10'
+                  }`}
+                  title="Collaborative Co-Pilot Assist during manual driving"
+                >
+                  Co-Pilot {hud.copilotAssist ? 'ON' : 'OFF'}
+                </button>
                 {(hud.fsdVersion === 'v4' || hud.fsdVersion === 'v5') && hud.fsdDiagnostics && hud.fsdDiagnostics.signalState !== 'none' && (
                   <span
                     className={`ml-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider flex items-center gap-1 border ${
