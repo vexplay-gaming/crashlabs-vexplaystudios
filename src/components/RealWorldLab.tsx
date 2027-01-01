@@ -22,6 +22,13 @@ import { BrowserObjectDetector } from '../vision/detector';
 import { DigitalTwin3D } from '../vision/DigitalTwin3D';
 import { LaneEstimator } from '../vision/lanes';
 import { computeShadowPlan } from '../vision/shadowPlanner';
+import {
+  Learned2k19Params,
+  learnFrom2k19Frame,
+  loadLearned2k19Params,
+  resetLearned2k19Params,
+  saveLearned2k19Params,
+} from '../vision/videoLearner';
 import { MultiObjectTracker } from '../vision/tracker';
 import {
   AutoAiIntervalSec,
@@ -152,6 +159,14 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
     curvature: 0,
   });
   const planDataRef = useRef<ShadowPlanOutput | null>(null);
+  const [learn2k19Enabled, setLearn2k19Enabled] = useState(true);
+  const learn2k19EnabledRef = useRef(true);
+  useEffect(() => {
+    learn2k19EnabledRef.current = learn2k19Enabled;
+  }, [learn2k19Enabled]);
+  const [learnedParams, setLearnedParams] = useState<Learned2k19Params>(() => loadLearned2k19Params());
+  const learnedParamsRef = useRef<Learned2k19Params>(learnedParams);
+  const lastLearnSaveMsRef = useRef(0);
   const localDetsRef = useRef<RawDetection[]>([]);
   const geminiRef = useRef<GeminiSceneAnalysis | null>(null);
   const detectingRef = useRef(false);
@@ -539,9 +554,38 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
       const tracks = trackerRef.current.update(fused, activeCal, v.videoWidth / v.videoHeight, dtSec);
       tracksDataRef.current = tracks;
 
-      // Compute FSD 5.0 Shadow-Mode quintic + IDM plan
-      const plan = computeShadowPlan(tracks, fusedLanes, activeCal, profileRef.current, gem);
+      // Compute FSD 5.0 Shadow-Mode quintic + IDM plan (with learned 2k19 parameters)
+      const plan = computeShadowPlan(
+        tracks,
+        fusedLanes,
+        activeCal,
+        profileRef.current,
+        gem,
+        learnedParamsRef.current
+      );
       planDataRef.current = plan;
+
+      // Online imitation learning from 2k19 video telemetry
+      if (!v.paused && learn2k19EnabledRef.current && gpsSamplesRef.current.length > 0) {
+        const clipId = selectedClipId ?? 'custom_2k19';
+        const updated = learnFrom2k19Frame(learnedParamsRef.current, {
+          clipId,
+          humanSpeedKmh: activeCal.egoSpeedKmh,
+          humanSteeringDeg: sampledSteer,
+          plan,
+          tracks,
+          lanes: fusedLanes,
+          dtSec,
+        });
+        if (updated !== learnedParamsRef.current) {
+          learnedParamsRef.current = updated;
+          if (now - lastLearnSaveMsRef.current > 1500) {
+            lastLearnSaveMsRef.current = now;
+            saveLearned2k19Params(updated);
+            setLearnedParams(updated);
+          }
+        }
+      }
 
       // Draw AR Overlay canvas when visible
       const ar = arCanvasRef.current;
@@ -1139,6 +1183,49 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
                     CAN Steering: <strong className="text-cyan-300">{telemetry.humanSteeringDeg > 0 ? '+' : ''}{telemetry.humanSteeringDeg.toFixed(1)}°</strong>
                   </span>
                 )}
+              </div>
+              {/* 2k19 Video Imitation Learning */}
+              <div className="rounded-lg bg-emerald-950/35 border border-emerald-500/25 p-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold text-emerald-200 uppercase tracking-wide text-[10px]">
+                    2k19 Video Learning
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setLearn2k19Enabled((v) => !v)}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold transition ${
+                        learn2k19Enabled
+                          ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                          : 'bg-white/5 text-slate-400 border border-white/10'
+                      }`}
+                    >
+                      {learn2k19Enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fresh = resetLearned2k19Params();
+                        learnedParamsRef.current = fresh;
+                        setLearnedParams(fresh);
+                      }}
+                      className="px-1.5 py-0.5 rounded text-[9px] bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 transition"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-x-2 gap-y-1 font-mono-num text-[10px] text-slate-300">
+                  <span>Frames: <strong className="text-white">{learnedParams.framesLearned}</strong></span>
+                  <span>Headway: <strong className="text-emerald-300">{learnedParams.headwaySec.toFixed(2)}s</strong></span>
+                  <span>Speed Err: <strong className="text-white">{learnedParams.avgSpeedErrorKmh.toFixed(1)} km/h</strong></span>
+                  <span>Steer Err: <strong className="text-white">{learnedParams.avgSteerErrorDeg.toFixed(2)}°</strong></span>
+                  <span>Steer Gain: <strong className="text-cyan-300">{learnedParams.steerGain.toFixed(2)}x</strong></span>
+                  <span>Lat-G: <strong className="text-cyan-300">{learnedParams.comfortLatG.toFixed(2)}g</strong></span>
+                </div>
+                <p className="text-[9px] text-emerald-200/80 truncate" title={learnedParams.lastLesson}>
+                  {learnedParams.lastLesson}
+                </p>
               </div>
               {/* Driving Style Profile */}
               <div className="flex items-center rounded bg-white/6 p-0.5">

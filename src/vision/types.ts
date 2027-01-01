@@ -130,6 +130,7 @@ export interface ShadowTrajectoryCandidate {
 }
 
 export interface ShadowPlanOutput {
+  steerDeg: number;
   profile: FsdProfile;
   plannerMode: 'quintic-follow' | 'quintic-yield' | 'quintic-nudge' | 'quintic-stop' | 'quintic-cruise';
   candidates: ShadowTrajectoryCandidate[];

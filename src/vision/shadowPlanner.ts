@@ -1,4 +1,5 @@
 import { FsdProfile } from '../game/types';
+import { Learned2k19Params } from './videoLearner';
 import {
   CameraCalibration,
   GeminiSceneAnalysis,
@@ -21,17 +22,25 @@ export function computeShadowPlan(
   lanes: LaneEstimate,
   cal: CameraCalibration,
   profile: FsdProfile,
-  gemini: GeminiSceneAnalysis | null
+  gemini: GeminiSceneAnalysis | null,
+  learned?: Learned2k19Params | null
 ): ShadowPlanOutput {
   const egoV = Math.max(0, cal.egoSpeedKmh / 3.6);
-  const headwayT = profile === 'chill' ? 1.9 : profile === 'hurry' ? 1.15 : 1.5;
+  const baseHeadway = profile === 'chill' ? 1.9 : profile === 'hurry' ? 1.15 : 1.5;
+  const headwayT =
+    learned && learned.framesLearned > 0 ? learned.headwaySec * 0.75 + baseHeadway * 0.25 : baseHeadway;
   const maxAccel = profile === 'chill' ? 1.7 : profile === 'hurry' ? 2.8 : 2.2;
   const comfortDecel = profile === 'chill' ? 2.1 : profile === 'hurry' ? 3.2 : 2.6;
-  const latGBudget = profile === 'chill' ? 0.24 : profile === 'hurry' ? 0.42 : 0.32;
+  const baseLatG = profile === 'chill' ? 0.24 : profile === 'hurry' ? 0.42 : 0.32;
+  const latGBudget =
+    learned && learned.framesLearned > 0 ? learned.comfortLatG * 0.75 + baseLatG * 0.25 : baseLatG;
 
   // Base speed limit from Gemini if visible, otherwise conservative assumption near user speed
   let effectiveLimitKmh =
     gemini && gemini.speedLimitKmh > 15 ? gemini.speedLimitKmh : Math.max(40, Math.min(110, Math.round(cal.egoSpeedKmh / 5) * 5 + 5));
+  if (learned && learned.framesLearned > 0) {
+    effectiveLimitKmh *= learned.paceGain;
+  }
 
   // Road condition & hazard speed adjustments
   if (gemini) {
@@ -251,7 +260,14 @@ export function computeShadowPlan(
             ? gemini.recommendedAction.replace('_', ' ')
             : 'Cruise steady';
 
+  const rawSteerDeg = selectedOffsetM * 3.8 + lanes.curvature * 140;
+  const steerDeg =
+    learned && learned.framesLearned > 0
+      ? rawSteerDeg * learned.steerGain + learned.steerBiasDeg
+      : rawSteerDeg;
+
   return {
+    steerDeg,
     profile,
     plannerMode,
     candidates,
