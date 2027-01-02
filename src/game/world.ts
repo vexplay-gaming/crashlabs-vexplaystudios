@@ -581,8 +581,80 @@ export function buildProvingGround(textures: ProceduralTextures, mapId: MapId = 
     });
   };
 
-  // ===== Dedicated High-Speed 6-Lane Motorway Map =====
+  // ===== Dedicated High-Speed 6-Lane Motorway Map (Texas-style City + Elevated Overpass) =====
   if (mapId === 'motorway' || mapId === 'gauntlet') {
+    // Texas-style city skyline along frontage roads
+    const cityGlassMat = track(
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.25 })
+    );
+    const cityConcreteMat = track(
+      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.85 })
+    );
+    for (let i = 0; i < 16; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const bx = side * (66 + (i % 3) * 18);
+      const bz = -210 + i * 28;
+      const bw = 14 + (i % 4) * 4;
+      const bd = 14 + ((i + 1) % 3) * 5;
+      const bh = 26 + ((i * 13) % 52);
+      const bMesh = new THREE.Mesh(
+        track(new THREE.BoxGeometry(bw, bh, bd)),
+        i % 2 === 0 ? cityGlassMat : cityConcreteMat
+      );
+      bMesh.position.set(bx, bh * 0.5, bz);
+      bMesh.castShadow = true;
+      bMesh.receiveShadow = true;
+      group.add(bMesh);
+    }
+
+    // Elevated Texas-style flyover overpass at z = 0
+    const flyoverDeck = new THREE.Mesh(
+      track(new THREE.BoxGeometry(140, 1.2, 11)),
+      cityConcreteMat
+    );
+    flyoverDeck.position.set(0, 7.8, 0);
+    flyoverDeck.castShadow = true;
+    flyoverDeck.receiveShadow = true;
+    group.add(flyoverDeck);
+    for (const px of [-48, -20, 20, 48]) {
+      const pier = new THREE.Mesh(track(new THREE.BoxGeometry(2.4, 7.8, 3.2)), cityConcreteMat);
+      pier.position.set(px, 3.9, 0);
+      pier.castShadow = true;
+      group.add(pier);
+      colliders.push({
+        id: `tx_pier_${px}`,
+        cx: px,
+        cy: 3.9,
+        cz: 0,
+        hx: 1.2,
+        hy: 3.9,
+        hz: 1.6,
+        rotY: 0,
+        friction: 0.5,
+        restitution: 0.1,
+        kind: 'pillar',
+      });
+    }
+
+    // Frontage-road traffic light gantries at access intersections
+    const poleMat = track(new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6, roughness: 0.4 }));
+    const greenLightMat = track(new THREE.MeshBasicMaterial({ color: 0x22c55e }));
+    for (const sx of [-36, 36]) {
+      for (const sz of [-115, 115]) {
+        const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.18, 0.22, 6.2, 8)), poleMat);
+        post.position.set(sx + (sx > 0 ? 5.5 : -5.5), 3.1, sz);
+        group.add(post);
+        const arm = new THREE.Mesh(track(new THREE.BoxGeometry(8, 0.22, 0.22)), poleMat);
+        arm.position.set(sx, 6.0, sz);
+        group.add(arm);
+        const head = new THREE.Mesh(track(new THREE.BoxGeometry(0.5, 1.2, 0.4)), poleMat);
+        head.position.set(sx, 5.5, sz);
+        group.add(head);
+        const bulb = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 8, 8)), greenLightMat);
+        bulb.position.set(sx, 5.2, sz + 0.22);
+        group.add(bulb);
+      }
+    }
     const grassMat = track(
       new THREE.MeshStandardMaterial({
         color: 0x4c683d,

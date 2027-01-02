@@ -69,6 +69,7 @@ const INITIAL_HUD: HudSnapshot = {
   copilotAssist: true,
   blindSpotLeft: false,
   blindSpotRight: false,
+  fsdAttentionNudge: false,
   turnBlinkOn: false,
   lastImpactG: 0,
   lastImpactSpeedKmh: 0,
@@ -841,31 +842,31 @@ export default function App() {
               </span>
             </div>
 
-            {/* Tesla FSD Set Speed & Live Speed Pill */}
-            <div className="flex items-center gap-1.5 bg-slate-950/80 px-2 py-1 rounded-xl border border-sky-400/25">
+            {/* Tesla FSD Reality View — Live Speed & MAX Pill */}
+            <div className="flex items-center gap-2 bg-slate-950/90 px-3 py-1.5 rounded-2xl border border-sky-400/35 shadow-lg">
               <button
                 type="button"
                 onClick={() => engineRef.current?.adjustFsdSpeedOffset(-5)}
-                className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-slate-100 cursor-pointer shrink-0"
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 cursor-pointer shrink-0"
                 title={`Decrease set speed (- / D-Pad Down)`}
                 aria-label="Decrease set speed"
               >
-                <Minus className="w-3.5 h-3.5" />
+                <Minus className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.resetFsdSpeedOffset()}
-                className="px-2 flex flex-col items-center cursor-pointer min-w-[78px]"
+                className="px-3 flex flex-col items-center cursor-pointer min-w-[108px]"
                 title="Click to reset speed back to the posted speed limit"
               >
-                <span className="font-mono-num text-sm font-semibold leading-none text-white tabular-nums">
+                <span className="font-mono-num text-lg font-semibold leading-none text-white tabular-nums">
                   {fmtSpeed(hud.speedKmh)}
-                  <span className="text-[10px] font-normal text-slate-400 mx-0.5">/</span>
+                  <span className="text-xs font-normal text-slate-400 mx-1">/</span>
                   <span className="text-sky-300">MAX {fmtSpeed(hud.fsd.setSpeedKmh)}</span>
-                  <span className="text-[9px] font-normal text-slate-400 ml-1">{unitLabel}</span>
+                  <span className="text-[10px] font-normal text-slate-400 ml-1">{unitLabel}</span>
                 </span>
                 <span
-                  className={`font-mono-num text-[10px] leading-tight mt-0.5 ${
+                  className={`font-mono-num text-[11px] leading-tight mt-0.5 ${
                     hud.fsd.speedOffsetKmh > 0
                       ? 'text-amber-300'
                       : hud.fsd.speedOffsetKmh < 0
@@ -874,7 +875,7 @@ export default function App() {
                   }`}
                 >
                   {hud.fsd.speedOffsetKmh === 0
-                    ? 'LIMIT'
+                    ? 'AUTO LIMIT'
                     : `${hud.fsd.speedOffsetKmh > 0 ? '+' : ''}${fmtSpeed(hud.fsd.speedOffsetKmh)} ${unitLabel}`}
                 </span>
               </button>
@@ -912,6 +913,11 @@ export default function App() {
                 </span>
                 <span className="text-slate-500">·</span>
                 <span className="text-slate-200">{hud.fsd.confidencePct}%</span>
+                {hud.fsdAttentionNudge && (
+                  <span className="ml-1 px-2 py-0.5 rounded bg-sky-500/25 text-sky-200 border border-sky-400/50 text-[10px] font-semibold animate-pulse">
+                    Apply slight turning force to wheel
+                  </span>
+                )}
                 {hud.nearbyRamp && (
                   <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[9px] font-bold uppercase tracking-wider">
                     {hud.nearbyRamp.kind}: {hud.nearbyRamp.name} · {hud.nearbyRamp.distM}m

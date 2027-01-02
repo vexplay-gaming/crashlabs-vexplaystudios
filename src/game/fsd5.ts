@@ -125,9 +125,9 @@ export class Fsd5Controller implements FsdDriver {
     ribbonGeo.setAttribute('position', new THREE.BufferAttribute(this.ribbonPositions, 3));
     ribbonGeo.setIndex(new THREE.BufferAttribute(indices, 1));
     this.ribbonMat = new THREE.MeshBasicMaterial({
-      color: 0x818cf8,
+      color: 0x38bdf8,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.72,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -140,9 +140,9 @@ export class Fsd5Controller implements FsdDriver {
     const spineGeo = new THREE.BufferGeometry();
     spineGeo.setAttribute('position', new THREE.BufferAttribute(this.spinePositions, 3));
     this.spineMat = new THREE.LineBasicMaterial({
-      color: 0xe0e7ff,
+      color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.98,
       depthWrite: false,
     });
     this.spineLine = new THREE.Line(spineGeo, this.spineMat);
@@ -202,6 +202,8 @@ export class Fsd5Controller implements FsdDriver {
   public setSimTimeSec(t: number) {
     if (Number.isFinite(t)) this.simTimeSec = t;
   }
+
+  private lastLeadDistM: number | null = null;
 
   public getAutoSignal(): 'off' | 'left' | 'right' {
     return this.enabled ? this.autoSignal : 'off';
@@ -445,13 +447,28 @@ export class Fsd5Controller implements FsdDriver {
         }
       }
     }
+    const leadClosingMs =
+      leadDistM !== null && this.lastLeadDistM !== null && dt > 0
+        ? (this.lastLeadDistM - leadDistM) / dt
+        : 0;
+    this.lastLeadDistM = leadDistM;
+
     const absCurv = Math.abs(ego.yawRate) / Math.max(3, ego.speed);
     const match2k19 = match2k19Situation(leadDistM, absCurv);
     if (match2k19) {
       const blend = Math.min(0.08, dt * 0.6);
-      this.mem.memory.timeHeadwaySec += (match2k19.headwaySec - this.mem.memory.timeHeadwaySec) * blend;
-      this.mem.memory.comfortLatG += (match2k19.comfortLatG - this.mem.memory.comfortLatG) * blend;
-      this.mem.memory.lastLesson = match2k19.summary;
+      const surfaceHeadwayBonus = ego.surface === 'ice' ? 0.85 : ego.surface === 'wet' ? 0.35 : 0;
+      const closingBonus = leadClosingMs > 4.5 ? 0.35 : 0;
+      const targetHeadway = match2k19.headwaySec + surfaceHeadwayBonus + closingBonus;
+      const targetLatG = ego.surface === 'ice' ? Math.min(match2k19.comfortLatG, 0.22) : ego.surface === 'wet' ? Math.min(match2k19.comfortLatG, 0.34) : match2k19.comfortLatG;
+      this.mem.memory.timeHeadwaySec += (targetHeadway - this.mem.memory.timeHeadwaySec) * blend;
+      this.mem.memory.comfortLatG += (targetLatG - this.mem.memory.comfortLatG) * blend;
+      const targetPace = Math.max(0.75, Math.min(1.12, match2k19.paceGain));
+      this.mem.memory.mapSpeedGain[mapId] += (targetPace - this.mem.memory.mapSpeedGain[mapId]) * (blend * 0.5);
+      this.mem.memory.lastLesson =
+        surfaceHeadwayBonus > 0
+          ? `${match2k19.summary} (+${ego.surface} margin)`
+          : match2k19.summary;
     }
 
     // 2. Quintic Spline + Multi-Agent + IDM Planning
@@ -674,7 +691,7 @@ export class Fsd5Controller implements FsdDriver {
       const len = Math.hypot(tx, tz);
       const rx = len > 0.001 ? -tz / len : ego.rightX;
       const rz = len > 0.001 ? tx / len : ego.rightZ;
-      const halfW = 1.02 * (1 - (s / FSD5_SAMPLES) * 0.78);
+      const halfW = 1.65 * (1 - (s / FSD5_SAMPLES) * 0.55);
       const b = s * 6;
       ribArr[b] = px - rx * halfW;
       ribArr[b + 1] = py;

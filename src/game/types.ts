@@ -555,6 +555,7 @@ export interface HudSnapshot {
   copilotAssist: boolean;
   blindSpotLeft: boolean;
   blindSpotRight: boolean;
+  fsdAttentionNudge: boolean;
   turnBlinkOn: boolean;
   lastImpactG: number;
   lastImpactSpeedKmh: number;

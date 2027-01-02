@@ -1033,6 +1033,7 @@ export class CrashLabEngine {
   public copilotAssist = true;
 
   private lastRumbleMs = 0;
+  private fsdIdleSec = 0;
 
   private vibrateGamepad(strong: number, weak: number, durationMs: number) {
     const now = performance.now();
@@ -2075,6 +2076,7 @@ export class CrashLabEngine {
 
     if (this.fsd.isEnabled() && !manualOverride) {
       this._wasManualOverride = false;
+      this.fsdIdleSec += rawDt;
       if (fsdStepDt > 0) {
         this.syncFsdSnapshots(v);
         if (this.fsdVersion === 'v4' || this.fsdVersion === 'v5') {
@@ -2117,6 +2119,7 @@ export class CrashLabEngine {
 
     if (manualOverride && this.fsd.isEnabled() && !this._wasManualOverride) {
       this._wasManualOverride = true;
+      this.fsdIdleSec = 0;
       if (this.fsdVersion === 'v5') this.fsdV5.notifyManualOverride();
       else if (this.fsdVersion === 'v4') this.fsdV4.notifyManualOverride();
     }
@@ -4256,6 +4259,7 @@ export class CrashLabEngine {
       copilotAssist: this.copilotAssist,
       blindSpotLeft: this.checkBlindSpot('left'),
       blindSpotRight: this.checkBlindSpot('right'),
+      fsdAttentionNudge: this.fsd.isEnabled() && this.fsdIdleSec > 18,
       turnBlinkOn: this.signalBlinkOn,
       lastImpactG: this.lastImpactG,
       lastImpactSpeedKmh: this.lastImpactSpeedKmh,
