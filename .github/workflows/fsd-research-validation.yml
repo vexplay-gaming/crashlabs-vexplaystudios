@@ -1,0 +1,41 @@
+name: FSD research validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/vision/**"
+      - "src/components/RealWorldLab.tsx"
+      - "src/game/fsd5/**"
+      - "src/game/fsd5.ts"
+      - "package.json"
+      - "tsconfig.json"
+      - ".github/workflows/fsd-research-validation.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fsd-research-validation
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install --no-package-lock
+      - name: Test perception and evaluation utilities
+        run: npm run test:vision
+      - name: Type-check
+        run: npm run lint
+      - name: Production build
+        run: npm run build
