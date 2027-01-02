@@ -2,6 +2,12 @@ name: Background research training
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "training-data/**"
+      - "tools/train_research_model.py"
+      - "requirements.txt"
+      - ".github/workflows/background-research-training.yml"
   schedule:
     - cron: "17 8 * * 1"
 
@@ -26,13 +32,43 @@ jobs:
           python-version: "3.11"
 
       - name: Install training dependencies
-        run: python -m pip install --upgrade pip scikit-learn numpy
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
 
       - name: Train offline research classifier
-        run: python tools/train_research_model.py
+        id: train
+        run: |
+          python tools/train_research_model.py
+          if [ -f public/training/latest-model.json ]; then
+            echo "trained=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "trained=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Explain training result
+        run: |
+          if [ "${{ steps.train.outputs.trained }}" = "true" ]; then
+            echo "## Research model trained" >> "$GITHUB_STEP_SUMMARY"
+            echo "A checkpoint and evaluation report were generated from the labelled JSONL samples in training-data/." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Waiting for labelled data" >> "$GITHUB_STEP_SUMMARY"
+            echo "The workflow and Python environment succeeded, but no model was trained because training-data/ contains no JSONL samples. Add at least 10 valid labelled rows across at least two classes, then push the data." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload training outputs
+        if: steps.train.outputs.trained == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: crashlabs-research-training
+          path: |
+            public/training/latest-model.json
+            public/training/training-report.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Publish checkpoint
-        if: hashFiles('public/training/latest-model.json') != ''
+        if: steps.train.outputs.trained == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
