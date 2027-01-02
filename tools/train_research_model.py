@@ -83,9 +83,10 @@ def main() -> None:
         raise SystemExit("Need at least 10 labelled rows across at least 2 classes before training.")
 
     counts = {label: y.count(label) for label in sorted(set(y))}
-    stratify = y if min(counts.values()) >= 2 else None
+    test_fraction = max(0.2, len(counts) / len(x))
+    stratify = y if min(counts.values()) >= 2 and math.ceil(len(x) * test_fraction) >= len(counts) else None
     x_train, x_test, y_train, y_test = train_test_split(
-        x, y, test_size=0.2, random_state=42, stratify=stratify
+        x, y, test_size=test_fraction, random_state=42, stratify=stratify
     )
     model = DecisionTreeClassifier(
         max_depth=8, min_samples_leaf=2, class_weight="balanced", random_state=42
