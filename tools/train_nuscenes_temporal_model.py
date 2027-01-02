@@ -9,6 +9,7 @@ on camera pixels or LiDAR points and is not suitable for vehicle control.
 from __future__ import annotations
 
 import json
+import os
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ from sklearn.model_selection import GroupShuffleSplit
 from sklearn.multioutput import MultiOutputClassifier
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA_ROOT = Path(__file__).resolve().parents[1] / "data" / "nuscenes-mini"
+DATA_ROOT = Path(os.environ.get("NUSCENES_DATA_DIR", str(Path(__file__).resolve().parents[1] / "data" / "nuscenes-mini")))
 OUT_DIR = ROOT / "research-output" / "nuscenes"
 GROUPS = ["vehicle", "pedestrian", "cyclist", "static_obstacle", "other"]
 FEATURES = [f"current_{name}_count" for name in GROUPS] + ["current_total_objects"]
