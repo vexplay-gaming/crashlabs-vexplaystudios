@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { BarChart3, BrainCircuit, CheckCircle2, Database, ExternalLink, FileUp, Layers3, ScanEye, Target, TriangleAlert, Waypoints, Cpu } from 'lucide-react';
 import { RESEARCH_DATASETS } from '../vision/datasetRegistry';
 import { BrowserOnnxModel } from '../vision/onnxRuntime';
+import { normalizeAutowareExport } from '../vision/autowareAdapter';
 
 type Tab = 'overview' | 'perception' | 'prediction' | 'planning';
 type Box = { label?: string; class?: string; xMin?: number; yMin?: number; xMax?: number; yMax?: number; bbox?: number[]; confidence?: number };
@@ -90,7 +91,10 @@ export function ResearchDatasetPanel() {
     if (!file) return;
     setError('');
     try {
-      const parsed = JSON.parse(await file.text()) as EvaluationBundle;
+      const raw = JSON.parse(await file.text()) as Record<string, unknown>;
+      const parsed = raw && typeof raw === 'object' && raw.topics
+        ? normalizeAutowareExport(raw) as unknown as EvaluationBundle
+        : raw as unknown as EvaluationBundle;
       if (!parsed || typeof parsed !== 'object' || !parsed.groundTruth || !parsed.predictions) {
         throw new Error('Expected groundTruth and predictions objects in the JSON file.');
       }
@@ -165,8 +169,8 @@ export function ResearchDatasetPanel() {
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div className="rounded-lg border border-white/10 bg-black/20 p-3">
-              <div className="flex items-center gap-2 text-[10px] font-semibold text-white"><FileUp className="w-3.5 h-3.5 text-cyan-300" /> Import evaluation bundle</div>
-              <p className="mt-1 text-[9px] text-slate-400">Load JSON containing ground-truth and model-prediction objects plus optional trajectories.</p>
+              <div className="flex items-center gap-2 text-[10px] font-semibold text-white"><FileUp className="w-3.5 h-3.5 text-cyan-300" /> Import evaluation / Autoware export</div>
+              <p className="mt-1 text-[9px] text-slate-400">Load a benchmark bundle or an Autoware ROS 2 topic JSON export. Trajectories are normalized for offline inspection.</p>
               <input ref={fileRef} type="file" accept=".json,application/json" className="hidden" onChange={(e) => void loadEvaluation(e.target.files?.[0])} />
               <button type="button" onClick={() => fileRef.current?.click()} className="mt-2 rounded-md bg-cyan-400/15 border border-cyan-300/25 px-2.5 py-1.5 text-[9px] font-semibold text-cyan-200 hover:bg-cyan-400/25">Choose evaluation JSON</button>
               {fileName && <div className="mt-2 text-[9px] text-emerald-300">{fileName} loaded</div>}
