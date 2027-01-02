@@ -72,36 +72,41 @@ interface ProviderDemo {
   provider: string;
   description: string;
   url: string;
+  accessLabel: string;
 }
 
 const PROVIDER_DEMOS: ProviderDemo[] = [
   {
     id: 'waymo-e2e',
-    title: 'Long-tail driving scenarios',
-    provider: 'Waymo Open Dataset',
-    description: 'Official hosted previews: cut-ins, nighttime scenes, road hazards and more.',
-    url: 'https://waymo.com/open/data/e2e/',
+    title: 'Waymo Open Dataset',
+    provider: 'Waymo',
+    description: 'Download camera-video research segments after registering and accepting the dataset terms.',
+    url: 'https://waymo.com/open/download/',
+    accessLabel: 'Dataset downloads',
   },
   {
     id: 'nuplan',
-    title: 'Perception overlay demo',
-    provider: 'Motional · nuPlan',
-    description: 'Official nuPlan example showing tracked road users and perception labels.',
+    title: 'nuPlan',
+    provider: 'Motional',
+    description: 'Register for access to the nuPlan driving dataset and its planning data.',
     url: 'https://www.nuscenes.org/nuplan',
+    accessLabel: 'Dataset access',
   },
   {
     id: 'nuscenes',
-    title: 'Interactive driving scene viewer',
-    provider: 'Motional · nuScenes',
-    description: 'Explore an official annotated Boston driving scene in the dataset viewer.',
-    url: 'https://www.nuscenes.org/nuscenes?frame=0&sceneId=scene-0001',
+    title: 'nuScenes',
+    provider: 'Motional',
+    description: 'Register for non-commercial dataset access. Includes synchronized camera data and annotations.',
+    url: 'https://www.nuscenes.org/nuscenes',
+    accessLabel: 'Dataset access',
   },
   {
     id: 'bdd100k',
-    title: 'BDD100K dataset video',
+    title: 'BDD100K',
     provider: 'Berkeley DeepDrive',
-    description: 'Official research presentation introducing the real-world driving video dataset.',
-    url: 'https://www.youtube.com/embed/IGi9K9FY35Y?rel=0',
+    description: 'Request access through the official portal. The full video collection is very large; start with a small permitted sample.',
+    url: 'https://bdd-data.berkeley.edu/',
+    accessLabel: 'Dataset portal',
   },
 ];
 
@@ -232,6 +237,7 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
   const [sampleClips, setSampleClips] = useState<SampleClip[]>([]);
   const [activeClipId, setActiveClipId] = useState<string | null>(null);
   const [clipMenuOpen, setClipMenuOpen] = useState(false);
+  const [videoUrlInput, setVideoUrlInput] = useState('');
   const [panelOpen, setPanelOpen] = useState(true);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -324,6 +330,48 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
       setSourceName(file.name);
       ensureDetector();
       void v.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+    },
+    [ensureDetector, playbackRate, stopActiveMedia]
+  );
+
+  const loadVideoUrl = useCallback(
+    (rawUrl: string) => {
+      setSourceError(null);
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl.trim());
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          throw new Error('Use an HTTP or HTTPS video URL.');
+        }
+      } catch (err) {
+        setSourceError(err instanceof Error ? err.message : 'Enter a valid video URL.');
+        return;
+      }
+
+      stopActiveMedia();
+      const v = videoRef.current;
+      if (!v) return;
+      // Cross-origin media must explicitly allow CORS or the browser cannot
+      // safely expose frames to the canvas-based research pipeline.
+      v.crossOrigin = 'anonymous';
+      v.src = parsed.toString();
+      v.loop = false;
+      v.muted = true;
+      v.playsInline = true;
+      v.playbackRate = playbackRate;
+      setActiveClipId(null);
+      setGpsSamples([]);
+      setGpsLabel('');
+      setSourceKind('video');
+      setSourceName(parsed.pathname.split('/').filter(Boolean).pop() || parsed.hostname);
+      setClipMenuOpen(false);
+      ensureDetector();
+      void v.play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {
+          setIsPlaying(false);
+          setSourceError('Could not play this URL. It must point directly to an MP4/WebM file, allow cross-origin (CORS) playback, and not require a login.');
+        });
     },
     [ensureDetector, playbackRate, stopActiveMedia]
   );
@@ -862,7 +910,34 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
                 })}
                 <div className="px-2 pt-2 pb-1 border-t border-white/10 mt-1">
                   <div className="text-[9px] font-mono-num uppercase tracking-wider text-violet-300 mb-1.5">
-                    Provider-hosted demos · no extra app downloads
+                    Load a direct video URL
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="url"
+                      value={videoUrlInput}
+                      onChange={(e) => setVideoUrlInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') loadVideoUrl(videoUrlInput);
+                      }}
+                      placeholder="https://host.example/clip.mp4"
+                      aria-label="Direct video URL"
+                      className="min-w-0 flex-1 rounded-md border border-white/10 bg-black/30 px-2 py-1.5 text-[9px] text-white placeholder:text-slate-500 outline-none focus:border-violet-300/50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => loadVideoUrl(videoUrlInput)}
+                      disabled={!videoUrlInput.trim()}
+                      className="rounded-md bg-violet-400/20 px-2 py-1.5 text-[9px] font-semibold text-violet-100 hover:bg-violet-400/30 disabled:opacity-40"
+                    >
+                      Load
+                    </button>
+                  </div>
+                  <div className="text-[8px] leading-relaxed text-slate-500 mt-1">
+                    Must be a direct MP4/WebM URL with CORS enabled. Dataset webpages and YouTube links are not direct video files.
+                  </div>
+                  <div className="text-[9px] font-mono-num uppercase tracking-wider text-violet-300 mt-3 mb-1.5">
+                    Official research datasets
                   </div>
                   {PROVIDER_DEMOS.map((demo) => (
                     <a
@@ -875,12 +950,15 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[10px] font-semibold text-slate-100">{demo.title}</span>
-                        <span className="text-[8px] text-violet-300 shrink-0">Open demo ↗</span>
+                        <span className="text-[8px] text-violet-300 shrink-0">{demo.accessLabel} ↗</span>
                       </div>
                       <div className="text-[9px] text-slate-400">{demo.provider}</div>
                       <div className="text-[8px] leading-relaxed text-slate-500 mt-0.5">{demo.description}</div>
                     </a>
                   ))}
+                  <div className="mt-1 rounded-md bg-cyan-400/[0.06] px-2 py-1.5 text-[8px] leading-relaxed text-cyan-100/70">
+                    If a provider download is a local file, use Upload Video. RealWorldLab will run its existing frame analysis and tracking on that clip.
+                  </div>
                 </div>
               </div>
             )}
