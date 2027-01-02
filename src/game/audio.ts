@@ -149,7 +149,7 @@ export class CrashAudioEngine {
 
   private safeSetTarget(param: AudioParam | null | undefined, value: number, time: number, tc: number) {
     if (!param || !Number.isFinite(value) || !Number.isFinite(time) || !Number.isFinite(tc)) return;
-    this.safeSetTarget(param, value, time, tc);
+    param.setTargetAtTime(value, time, tc);
   }
 
   public updateContinuous(
