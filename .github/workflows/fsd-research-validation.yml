@@ -35,7 +35,7 @@ jobs:
         run: npm install --no-package-lock --legacy-peer-deps
       - name: Test perception and evaluation utilities
         run: npm run test:vision
-      - name: Type-check
-        run: npm run lint
+      - name: Type-check FSD research modules
+        run: npm run typecheck:research
       - name: Production build
         run: npm run build
