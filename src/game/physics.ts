@@ -2076,7 +2076,7 @@ export class CrashLabEngine {
 
     if (this.fsd.isEnabled() && !manualOverride) {
       this._wasManualOverride = false;
-      this.fsdIdleSec += rawDt;
+      this.fsdIdleSec += fsdStepDt;
       if (fsdStepDt > 0) {
         this.syncFsdSnapshots(v);
         if (this.fsdVersion === 'v4' || this.fsdVersion === 'v5') {
