@@ -37,6 +37,14 @@ export class BrowserOnnxModel {
     return this.session !== null;
   }
 
+  public get inputNames(): string[] {
+    return this.session ? [...this.session.inputNames] : [];
+  }
+
+  public get outputNames(): string[] {
+    return this.session ? [...this.session.outputNames] : [];
+  }
+
   public async load(model: string | ArrayBuffer, options: OnnxRuntimeOptions = {}): Promise<boolean> {
     if (this.session) return true;
     if (this.loading) return this.loading;
