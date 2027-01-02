@@ -1,5 +1,6 @@
 import { FsdProfile } from '../game/types';
 import { Learned2k19Params } from './videoLearner';
+import { predictTrackAt, summarizePredictionQuality } from './prediction';
 import {
   CameraCalibration,
   GeminiSceneAnalysis,
@@ -23,9 +24,15 @@ export function computeShadowPlan(
   cal: CameraCalibration,
   profile: FsdProfile,
   gemini: GeminiSceneAnalysis | null,
-  learned?: Learned2k19Params | null
+  learned?: Learned2k19Params | null,
+  sourceAgreementPct = 100
 ): ShadowPlanOutput {
   const egoV = Math.max(0, cal.egoSpeedKmh / 3.6);
+  const predictionQualityPct = summarizePredictionQuality(tracks, 2);
+  const averageTrackScore = tracks.length
+    ? tracks.reduce((sum, track) => sum + Math.max(0, Math.min(1, track.confidence)), 0) / tracks.length
+    : 0.85;
+  const perceptionQualityPct = Math.round(Math.max(0, Math.min(100, lanes.confidence * 100 * (0.65 + 0.35 * averageTrackScore))));
   const baseHeadway = profile === 'chill' ? 1.9 : profile === 'hurry' ? 1.15 : 1.5;
   const headwayT =
     learned && learned.framesLearned > 0 ? learned.headwaySec * 0.75 + baseHeadway * 0.25 : baseHeadway;
@@ -119,17 +126,20 @@ export function computeShadowPlan(
 
     for (const tr of tracks) {
       if (tr.label === 'traffic_light' || tr.label === 'stop_sign') continue;
-      const safeLat = tr.widthM * 0.5 + 1.05;
+      const baseSafeLat = tr.widthM * 0.5 + 1.05;
       for (let s = 2; s <= samples; s++) {
         const pt = points[s];
         const tSec = pt.zM / Math.max(5, egoV);
-        const predX = tr.xM + tr.vxMs * tSec * 0.7;
-        const predZ = tr.zM + tr.vzMs * tSec * 0.65;
+        const prediction = predictTrackAt(tr, tSec);
+        const predX = prediction.xM;
+        const predZ = prediction.zM;
+        const safeLat = baseSafeLat + prediction.uncertaintyM * 0.55;
         const dz = Math.abs(pt.zM - predZ);
         if (dz > tr.lengthM * 0.6 + 2.8) continue;
         const dx = Math.abs(pt.xM - predX);
         if (dx < safeLat) {
           const proximityPenalty = ((safeLat - dx) / safeLat) * (tr.label === 'person' ? 90 : 52) * (1 - pt.zM / (horizonM * 1.4));
+          cost += prediction.uncertaintyM * 1.8;
           cost += proximityPenalty;
           if (dx < tr.widthM * 0.5 + 0.45 && tr.zM < 24) blocked = true;
         } else if (dx < safeLat + 0.8) {
@@ -143,6 +153,8 @@ export function computeShadowPlan(
       if (gemini.egoLaneIndex === 0 && targetOffset < -2.2) cost += 18;
       if (gemini.egoLaneIndex >= gemini.laneCount - 1 && targetOffset > 2.2) cost += 18;
     }
+
+    if (blocked) cost += 1000;
 
     candidates.push({
       id: i,
@@ -161,6 +173,12 @@ export function computeShadowPlan(
 
   candidates[bestIdx].selected = true;
   const selectedOffsetM = candidates[bestIdx].offsetM;
+  const rankedCandidates = candidates.filter((candidate) => !candidate.blocked).sort((a, b) => a.cost - b.cost);
+  const bestMargin = rankedCandidates.length > 1 ? Math.max(0, rankedCandidates[1].cost - rankedCandidates[0].cost) : 0;
+  const decisionQualityPct = Math.round(Math.max(0, Math.min(100,
+    perceptionQualityPct * 0.35 + predictionQualityPct * 0.35 + Math.max(0, Math.min(100, sourceAgreementPct)) * 0.20 + Math.min(100, bestMargin * 2) * 0.10
+  )));
+  const blockedCandidates = candidates.filter((candidate) => candidate.blocked).length;
 
   // Find closest lead obstacle along chosen trajectory
   let leadId: number | null = null;
@@ -288,5 +306,10 @@ export function computeShadowPlan(
     recommendedAction,
     decisionReason,
     signalIntent,
+    perceptionQualityPct,
+    predictionQualityPct,
+    decisionQualityPct,
+    sourceAgreementPct: Math.max(0, Math.min(100, Math.round(sourceAgreementPct))),
+    blockedCandidates,
   };
 }
