@@ -151,6 +151,11 @@ export interface ShadowPlanOutput {
   recommendedAction: string;
   decisionReason: string;
   signalIntent: 'off' | 'left' | 'right';
+  perceptionQualityPct: number;
+  predictionQualityPct: number;
+  decisionQualityPct: number;
+  sourceAgreementPct: number;
+  blockedCandidates: number;
 }
 
 export interface ShadowTelemetry {
