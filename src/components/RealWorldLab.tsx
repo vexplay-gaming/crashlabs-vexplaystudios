@@ -66,6 +66,46 @@ interface SampleClip {
   tag: string;
 }
 
+interface ProviderDemo {
+  id: string;
+  title: string;
+  provider: string;
+  description: string;
+  url: string;
+}
+
+const PROVIDER_DEMOS: ProviderDemo[] = [
+  {
+    id: 'waymo-e2e',
+    title: 'Long-tail driving scenarios',
+    provider: 'Waymo Open Dataset',
+    description: 'Official hosted previews: cut-ins, nighttime scenes, road hazards and more.',
+    url: 'https://waymo.com/open/data/e2e/',
+  },
+  {
+    id: 'nuplan',
+    title: 'Perception overlay demo',
+    provider: 'Motional · nuPlan',
+    description: 'Official nuPlan example showing tracked road users and perception labels.',
+    url: 'https://www.nuscenes.org/nuplan',
+  },
+  {
+    id: 'nuscenes',
+    title: 'Interactive driving scene viewer',
+    provider: 'Motional · nuScenes',
+    description: 'Explore an official annotated Boston driving scene in the dataset viewer.',
+    url: 'https://www.nuscenes.org/nuscenes?frame=0&sceneId=scene-0001',
+  },
+  {
+    id: 'bdd100k',
+    title: 'BDD100K dataset video',
+    provider: 'Berkeley DeepDrive',
+    description: 'Official research presentation introducing the real-world driving video dataset.',
+    url: 'https://www.youtube.com/embed/IGi9K9FY35Y?rel=0',
+  },
+];
+
+
 function parseGpsSpeedFile(text: string): GpsSpeedSample[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
@@ -820,6 +860,28 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
                     </button>
                   );
                 })}
+                <div className="px-2 pt-2 pb-1 border-t border-white/10 mt-1">
+                  <div className="text-[9px] font-mono-num uppercase tracking-wider text-violet-300 mb-1.5">
+                    Provider-hosted demos · no extra app downloads
+                  </div>
+                  {PROVIDER_DEMOS.map((demo) => (
+                    <a
+                      key={demo.id}
+                      href={demo.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => setClipMenuOpen(false)}
+                      className="block rounded-lg px-2.5 py-2 hover:bg-violet-400/10 border border-transparent hover:border-violet-300/20"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold text-slate-100">{demo.title}</span>
+                        <span className="text-[8px] text-violet-300 shrink-0">Open demo ↗</span>
+                      </div>
+                      <div className="text-[9px] text-slate-400">{demo.provider}</div>
+                      <div className="text-[8px] leading-relaxed text-slate-500 mt-0.5">{demo.description}</div>
+                    </a>
+                  ))}
+                </div>
               </div>
             )}
           </div>
