@@ -69,6 +69,14 @@ def main() -> None:
     annotations = read_table("sample_annotation")
     categories = {row["token"]: row["name"] for row in read_table("category")}
     sample_meta = {row["token"]: row for row in samples}
+    ordered_samples: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for sample in samples:
+        ordered_samples[sample["scene_token"]].append(sample)
+    sample_order = {
+        row["token"]: index
+        for scene_rows in ordered_samples.values()
+        for index, row in enumerate(sorted(scene_rows, key=lambda item: item["timestamp"]))
+    }
 
     tracks: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for annotation in annotations:
@@ -82,6 +90,7 @@ def main() -> None:
         tracks[annotation["instance_token"]].append({
             "scene": sample["scene_token"],
             "timestamp": int(sample["timestamp"]),
+            "sample_index": sample_order[sample["token"]],
             "position": [float(translation[0]), float(translation[1])],
             "category": category_group(category_name),
         })
@@ -96,6 +105,9 @@ def main() -> None:
             future = ordered[index + 1:index + HORIZON + 1]
             scene = window[-1]["scene"]
             if any(row["scene"] != scene for row in window + future):
+                continue
+            sample_indices = [row["sample_index"] for row in window + future]
+            if any(right - left != 1 for left, right in zip(sample_indices, sample_indices[1:])):
                 continue
             category = window[-1]["category"]
             if any(row["category"] != category for row in window):
