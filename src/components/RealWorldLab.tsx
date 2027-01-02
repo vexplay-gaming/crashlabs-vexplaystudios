@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { FsdProfile } from '../game/types';
 import { drawArOverlay } from '../vision/arRenderer';
+import { fuseDetections } from '../vision/fusion';
 import { BrowserObjectDetector } from '../vision/detector';
 import { DigitalTwin3D } from '../vision/DigitalTwin3D';
 import { LaneEstimator } from '../vision/lanes';
@@ -601,42 +602,23 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
           });
       }
 
-      // Fuse local COCO-SSD detections + Gemini keyframe objects
-      const fused: RawDetection[] = [];
-      if (mode !== 'gemini') {
-        for (const d of localDetsRef.current) fused.push(d);
-      }
+      // Confidence-weighted multi-source fusion; class disagreements are retained for review.
       const gem = geminiRef.current;
-      if (gem && (mode === 'gemini' || mode === 'auto')) {
-        for (const g of gem.objects) {
-          if (mode === 'auto') {
-            // If a local box overlaps strongly, enrich brakeLights flag rather than duplicating
-            let matchedLocal = false;
-            for (const ld of fused) {
-              const ix = Math.max(0, Math.min(ld.xMax, g.xMax) - Math.max(ld.xMin, g.xMin));
-              const iy = Math.max(0, Math.min(ld.yMax, g.yMax) - Math.max(ld.yMin, g.yMin));
-              const inter = ix * iy;
-              const area = Math.max(1e-5, (g.xMax - g.xMin) * (g.yMax - g.yMin));
-              if (inter / area > 0.35) {
-                if (g.brakeLights) ld.brakeLights = true;
-                matchedLocal = true;
-                break;
-              }
-            }
-            if (matchedLocal && g.label !== 'cone') continue;
-          }
-          fused.push({
+      const localInputs = mode === 'gemini' ? [] : localDetsRef.current;
+      const hostedInputs: RawDetection[] = gem && (mode === 'gemini' || mode === 'auto')
+        ? gem.objects.map((g) => ({
             label: g.label,
             xMin: g.xMin,
             yMin: g.yMin,
             xMax: g.xMax,
             yMax: g.yMax,
             confidence: g.confidence,
-            source: 'gemini',
+            source: 'gemini' as const,
             brakeLights: g.brakeLights,
-          });
-        }
-      }
+          }))
+        : [];
+      const fusion = fuseDetections(localInputs, hostedInputs);
+      const fused = fusion.detections;
 
       const dtSec = lastTrackMsRef.current > 0 ? (now - lastTrackMsRef.current) / 1000 : 0.033;
       lastTrackMsRef.current = now;
@@ -650,7 +632,8 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
         activeCal,
         profileRef.current,
         gem,
-        learnedParamsRef.current
+        learnedParamsRef.current,
+        fusion.stats.agreementPct
       );
       planDataRef.current = plan;
 
@@ -1318,6 +1301,11 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
                 <span>Lead: <strong className="text-white">{activePlan.leadDistM !== null ? `${activePlan.leadDistM.toFixed(1)}m` : 'clear'}</strong></span>
                 <span>TTC: <strong className={activePlan.leadTtcSec !== null && activePlan.leadTtcSec < 2.2 ? 'text-red-300' : 'text-white'}>{activePlan.leadTtcSec !== null ? `${activePlan.leadTtcSec.toFixed(1)}s` : '—'}</strong></span>
                 <span>Lanes: <strong className="text-white">{telemetry.laneConfidencePct}% conf</strong></span>
+                <span>Perception: <strong className="text-white">{activePlan.perceptionQualityPct}% quality</strong></span>
+                <span>Prediction: <strong className="text-white">{activePlan.predictionQualityPct}% quality</strong></span>
+                <span>Decision: <strong className="text-cyan-200">{activePlan.decisionQualityPct}% confidence proxy</strong></span>
+                <span>Source agreement: <strong className="text-white">{activePlan.sourceAgreementPct}%</strong></span>
+                <span>Blocked paths: <strong className="text-amber-200">{activePlan.blockedCandidates}/7</strong></span>
                 <span>Action: <strong className="text-cyan-200 capitalize">{activePlan.recommendedAction}</strong></span>
                 {telemetry.humanSteeringDeg !== null && (
                   <span className="col-span-2">
