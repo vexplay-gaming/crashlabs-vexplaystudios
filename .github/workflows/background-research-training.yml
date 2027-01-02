@@ -2,14 +2,6 @@ name: Background research training
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - "training-data/**"
-      - "tools/train_research_model.py"
-      - "requirements.txt"
-      - ".github/workflows/background-research-training.yml"
-  schedule:
-    - cron: "17 8 * * 1"
 
 permissions:
   contents: write
@@ -21,7 +13,7 @@ concurrency:
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -31,12 +23,22 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install training dependencies
+      - name: Install training and Google Drive dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
-      - name: Train offline research classifier
+      - name: Download private nuScenes Mini from Google Drive
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          NUSCENES_DRIVE_FOLDER_ID: ${{ vars.NUSCENES_DRIVE_FOLDER_ID }}
+          NUSCENES_OUTPUT_DIR: ${{ runner.temp }}/nuscenes-mini
+        run: |
+          python tools/download_nuscenes_from_drive.py
+          echo "## nuScenes Mini download" >> "$GITHUB_STEP_SUMMARY"
+          echo "The private dataset was downloaded to the temporary GitHub-hosted runner and was not committed or uploaded as an artifact." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Train offline research classifier when labelled rows exist
         id: train
         run: |
           python tools/train_research_model.py
@@ -50,10 +52,10 @@ jobs:
         run: |
           if [ "${{ steps.train.outputs.trained }}" = "true" ]; then
             echo "## Research model trained" >> "$GITHUB_STEP_SUMMARY"
-            echo "A checkpoint and evaluation report were generated from the labelled JSONL samples in training-data/." >> "$GITHUB_STEP_SUMMARY"
+            echo "A checkpoint and evaluation report were generated from reviewed, labelled JSONL feature samples in training-data/." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "## Waiting for labelled data" >> "$GITHUB_STEP_SUMMARY"
-            echo "The workflow and Python environment succeeded, but no model was trained because training-data/ contains no JSONL samples. Add at least 10 valid labelled rows across at least two classes, then push the data." >> "$GITHUB_STEP_SUMMARY"
+            echo "## Dataset downloaded; waiting for labelled training rows" >> "$GITHUB_STEP_SUMMARY"
+            echo "nuScenes Mini was downloaded and validated, but the current classifier does not learn directly from raw camera/LiDAR files. It still needs at least 10 reviewed JSONL feature rows across at least two labels." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload training outputs
