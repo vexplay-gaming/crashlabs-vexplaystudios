@@ -11,7 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test:vision": "tsx src/vision/evaluation.test.ts",
-    "typecheck:research": "tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --jsx react-jsx --skipLibCheck --allowSyntheticDefaultImports --types vite/client,node src/components/RealWorldLab.tsx src/vision/evaluation.test.ts"
+    "typecheck:research": "tsc --ignoreConfig --noEmit --target ES2022 --module ESNext --moduleResolution bundler --jsx react-jsx --skipLibCheck --allowSyntheticDefaultImports --types vite/client,node src/components/RealWorldLab.tsx src/vision/evaluation.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
