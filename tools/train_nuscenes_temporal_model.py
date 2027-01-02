@@ -42,12 +42,12 @@ def read_table(name: str) -> list[dict[str, Any]]:
 
 
 def group_for_category(name: str) -> str:
+    if name in {"vehicle.bicycle", "vehicle.motorcycle"}:
+        return "cyclist"
     if name.startswith("vehicle."):
         return "vehicle"
     if name.startswith("human.pedestrian"):
         return "pedestrian"
-    if name in {"vehicle.bicycle", "vehicle.motorcycle"}:
-        return "cyclist"
     if name in {"movable_object.barrier", "movable_object.trafficcone"}:
         return "static_obstacle"
     return "other"
