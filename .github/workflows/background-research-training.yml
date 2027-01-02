@@ -38,34 +38,21 @@ jobs:
           echo "## nuScenes Mini download" >> "$GITHUB_STEP_SUMMARY"
           echo "The private dataset was downloaded to the temporary GitHub-hosted runner and was not committed or uploaded as an artifact." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Train offline research classifier when labelled rows exist
-        id: train
+      - name: Train temporal model from nuScenes annotations
+        env:
+          NUSCENES_DATA_DIR: ${{ runner.temp }}/nuscenes-mini
         run: |
-          python tools/train_research_model.py
-          if [ -f public/training/latest-model.json ]; then
-            echo "trained=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "trained=false" >> "$GITHUB_OUTPUT"
-          fi
+          python tools/train_nuscenes_temporal_model.py
+          echo "## nuScenes temporal model trained" >> "$GITHUB_STEP_SUMMARY"
+          echo "The model predicts broad object-group presence in the next annotated sample, using scene-separated evaluation." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Explain training result
-        run: |
-          if [ "${{ steps.train.outputs.trained }}" = "true" ]; then
-            echo "## Research model trained" >> "$GITHUB_STEP_SUMMARY"
-            echo "A checkpoint and evaluation report were generated from reviewed, labelled JSONL feature samples in training-data/." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "## Dataset downloaded; waiting for labelled training rows" >> "$GITHUB_STEP_SUMMARY"
-            echo "nuScenes Mini was downloaded and validated, but the current classifier does not learn directly from raw camera/LiDAR files. It still needs at least 10 reviewed JSONL feature rows across at least two labels." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload training outputs
-        if: steps.train.outputs.trained == 'true'
+      - name: Upload research model and evaluation report
         uses: actions/upload-artifact@v4
         with:
-          name: crashlabs-research-training
+          name: crashlabs-nuscenes-research-model
           path: |
-            public/training/latest-model.json
-            public/training/training-report.json
+            research-output/nuscenes/nuscenes-temporal-model.joblib
+            research-output/nuscenes/nuscenes-training-report.json
           if-no-files-found: error
           retention-days: 30
 
