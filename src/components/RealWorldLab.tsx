@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ResearchDatasetPanel } from './ResearchDatasetPanel';
 import {
   Activity,
   Camera,
@@ -993,6 +994,7 @@ export function RealWorldLab({ onClose, initialProfile }: RealWorldLabProps) {
                     </div>
                   </div>
                 )}
+                <ResearchDatasetPanel />
                 <button
                   type="button"
                   onClick={() => gpsInputRef.current?.click()}
