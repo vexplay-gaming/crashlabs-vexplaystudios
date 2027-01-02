@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Activity, BarChart3, BrainCircuit, CheckCircle2, Database, ExternalLink, FileUp, Layers3, ScanEye, Target, TriangleAlert, Waypoints, Cpu } from 'lucide-react';
+import { BarChart3, BrainCircuit, CheckCircle2, Database, ExternalLink, FileUp, Layers3, ScanEye, Target, TriangleAlert, Waypoints, Cpu } from 'lucide-react';
 import { RESEARCH_DATASETS } from '../vision/datasetRegistry';
 import { BrowserOnnxModel } from '../vision/onnxRuntime';
 
@@ -113,9 +113,11 @@ export function ResearchDatasetPanel() {
       if (!ok) throw new Error(runtime.error ?? 'Model load failed');
       modelRef.current = runtime;
       setModelStatus('Model session ready · inference contract detected');
-      setModelDetails([...runtime['session' as keyof BrowserOnnxModel] as never] as string[]);
-      // The wrapper exposes its session names through this diagnostic method in the UI adapter below.
-      setModelDetails(['Model loaded successfully. Configure model-specific preprocessing before inference.']);
+      setModelDetails([
+        'Inputs: ' + runtime.inputNames.join(', '),
+        'Outputs: ' + runtime.outputNames.join(', '),
+        'Configure model-specific preprocessing before inference.',
+      ]);
     } catch (err) {
       setModelStatus('Model could not be loaded');
       setModelDetails([err instanceof Error ? err.message : 'Unknown ONNX error']);
