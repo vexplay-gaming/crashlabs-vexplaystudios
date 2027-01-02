@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, BrainCircuit, CheckCircle2, Database, ExternalLink, FileUp, Layers3, ScanEye, Target, TriangleAlert, Waypoints, Cpu } from 'lucide-react';
 import { RESEARCH_DATASETS } from '../vision/datasetRegistry';
 import { BrowserOnnxModel } from '../vision/onnxRuntime';
@@ -75,6 +75,8 @@ const Metric = ({ label, value, detail }: { label: string; value: string; detail
   </div>
 );
 
+type BackgroundCheckpoint = { trainedAt?: string; sampleCount?: number; accuracy?: number; modelType?: string; vehicleControl?: boolean; };
+
 export function ResearchDatasetPanel() {
   const [tab, setTab] = useState<Tab>('overview');
   const [bundle, setBundle] = useState<EvaluationBundle | null>(null);
@@ -83,6 +85,21 @@ export function ResearchDatasetPanel() {
   const [modelStatus, setModelStatus] = useState('No ONNX model loaded');
   const [modelDetails, setModelDetails] = useState<string[]>([]);
   const [loadingModel, setLoadingModel] = useState(false);
+  const [backgroundCheckpoint, setBackgroundCheckpoint] = useState<BackgroundCheckpoint | null>(null);
+  const [backgroundStatus, setBackgroundStatus] = useState('Checking for a background-trained checkpoint…');
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/training/latest-model.json', { cache: 'no-store' })
+      .then(async (response) => { if (!response.ok) throw new Error('No checkpoint has been published yet.'); return response.json() as Promise<BackgroundCheckpoint>; })
+      .then((checkpoint) => {
+        if (cancelled) return;
+        if (checkpoint.modelType !== 'decision-tree-scene-research' || checkpoint.vehicleControl !== false) throw new Error('Checkpoint format or safety metadata is not recognized.');
+        setBackgroundCheckpoint(checkpoint);
+        setBackgroundStatus('Latest background checkpoint loaded.');
+      })
+      .catch((error) => { if (!cancelled) setBackgroundStatus(error instanceof Error ? error.message : 'Checkpoint unavailable.'); });
+    return () => { cancelled = true; };
+  }, []);
   const fileRef = useRef<HTMLInputElement>(null);
   const modelRef = useRef<BrowserOnnxModel | null>(null);
   const metrics = useMemo(() => bundle ? evaluate(bundle) : null, [bundle]);
@@ -167,6 +184,16 @@ export function ResearchDatasetPanel() {
 
       {tab === 'overview' && (
         <div className="space-y-3">
+          <div className="rounded-lg border border-cyan-300/20 bg-cyan-400/[0.04] p-3">
+            <div className="text-[10px] font-semibold text-cyan-100">Background research trainer · runs while the website is closed</div>
+            <div className="mt-1 text-[9px] text-slate-400">{backgroundStatus}</div>
+            {backgroundCheckpoint && <div className="mt-2 grid grid-cols-3 gap-2 text-[9px]">
+              <div><div className="text-slate-500">Samples</div><div className="text-white">{backgroundCheckpoint.sampleCount ?? 0}</div></div>
+              <div><div className="text-slate-500">Held-out accuracy</div><div className="text-white">{typeof backgroundCheckpoint.accuracy === 'number' ? (backgroundCheckpoint.accuracy * 100).toFixed(1) + '%' : 'N/A'}</div></div>
+              <div><div className="text-slate-500">Trained</div><div className="text-white">{backgroundCheckpoint.trainedAt ? new Date(backgroundCheckpoint.trainedAt).toLocaleDateString() : 'Unknown'}</div></div>
+            </div>}
+            <p className="mt-2 text-[8px] text-slate-500">Offline research classifier only. Training starts after permitted labelled feature rows are added.</p>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div className="rounded-lg border border-white/10 bg-black/20 p-3">
               <div className="flex items-center gap-2 text-[10px] font-semibold text-white"><FileUp className="w-3.5 h-3.5 text-cyan-300" /> Import evaluation / Autoware export</div>
